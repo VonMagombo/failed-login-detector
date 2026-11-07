@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="__CSP__">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Failed Login Detector</title>
+</head>
+<body>
+<pre id="out"></pre>
+<script id="dashboard-data" type="application/json">__DASHBOARD_DATA__</script>
+<script>
+const data = JSON.parse(document.getElementById("dashboard-data").textContent);
+document.getElementById("out").textContent = JSON.stringify(data.summary, null, 2);
+</script>
+</body>
+</html>

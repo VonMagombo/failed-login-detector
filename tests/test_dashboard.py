@@ -1,0 +1,230 @@
+"""The HTML dashboard: numbers, time buckets, event capping, and injection safety."""
+import base64
+import hashlib
+import json
+import re
+from datetime import datetime
+
+import pytest
+
+import config
+import src.dashboard as dashboard
+import src.database as database
+from src.analyzer import run_all_detections
+from src.parser import parse_log_file
+from tests.conftest import REFERENCE, make_line
+from tests.test_end_to_end import ATTACK_LOG
+
+DATA_BLOCK = re.compile(r'<script[^>]*type="application/json"[^>]*>(.*?)</script>', re.S)
+CSP_META = re.compile(r'http-equiv="Content-Security-Policy" content="([^"]*)"')
+
+
+def run(db_dir, text):
+    log = db_dir / "auth.log"
+    log.write_text(text)
+    result = parse_log_file(str(log), REFERENCE)
+    run_all_detections()
+    return result, str(log)
+
+
+def embedded_data(html):
+    """What the page's JavaScript gets back from JSON.parse()."""
+    blocks = DATA_BLOCK.findall(html)
+    assert len(blocks) == 1
+    return json.loads(blocks[0])
+
+
+# --- time buckets --------------------------------------------------------------
+
+@pytest.mark.parametrize("span_minutes, expected", [
+    (0, 1),
+    (95, 1),          # 96 one-minute bars fit
+    (96, 5),          # 97 would not
+    (8 * 60, 15),
+    (24 * 60, 30),
+    (40 * 24 * 60, 720),
+    (10 * 365 * 24 * 60, 10080),   # longer than anything fits: widest bar
+])
+def test_choose_bucket_minutes(span_minutes, expected):
+    first = datetime(2026, 4, 25, 0, 0, 0)
+    last = first + (datetime(2026, 4, 25, 0, 1) - first) * span_minutes
+    assert dashboard.choose_bucket_minutes(first, last) == expected
+
+
+def test_floor_time_aligns_to_bucket_boundaries():
+    dt = datetime(2026, 4, 25, 10, 23, 59)
+    assert dashboard.floor_time(dt, 1) == datetime(2026, 4, 25, 10, 23)
+    assert dashboard.floor_time(dt, 15) == datetime(2026, 4, 25, 10, 15)
+    assert dashboard.floor_time(dt, 1440) == datetime(2026, 4, 25)
+
+
+def rows(*specs):
+    """rows(("2026-04-25 10:00:00", "FAILED"), ...) -> minimal log rows."""
+    return [{"timestamp": t, "status": s} for t, s in specs]
+
+
+def test_timeline_is_dense_and_counts_every_attempt():
+    logs = rows(("2026-04-25 10:00:10", "FAILED"),
+                ("2026-04-25 10:00:50", "FAILED"),
+                ("2026-04-25 10:03:00", "SUCCESS"))
+    timeline = dashboard.build_timeline(logs)
+    assert timeline["bucket_minutes"] == 1
+    assert timeline["buckets"] == [
+        {"start": "2026-04-25 10:00:00", "failed": 2, "success": 0},
+        {"start": "2026-04-25 10:01:00", "failed": 0, "success": 0},   # quiet minutes stay visible
+        {"start": "2026-04-25 10:02:00", "failed": 0, "success": 0},
+        {"start": "2026-04-25 10:03:00", "failed": 0, "success": 1},
+    ]
+
+
+def test_timeline_never_exceeds_max_buckets():
+    # one attempt every 7 hours for a month: worst case for bucket alignment
+    logs = rows(*[(f"2026-04-{1 + h // 24:02d} {h % 24:02d}:00:00", "FAILED") for h in range(0, 30 * 24, 7)])
+    timeline = dashboard.build_timeline(logs)
+    assert len(timeline["buckets"]) <= dashboard.MAX_BUCKETS
+    assert sum(b["failed"] for b in timeline["buckets"]) == len(logs)
+
+
+def test_timeline_empty():
+    assert dashboard.build_timeline([]) == {"bucket_minutes": None, "buckets": []}
+
+
+# --- collected data ------------------------------------------------------------
+
+def test_data_matches_pipeline(db):
+    result, log_path = run(db, ATTACK_LOG)
+    data = dashboard.collect_dashboard_data(result, log_path, generated_at="2026-04-25 12:00:00")
+
+    assert data["schema"] == 1
+    assert data["source"] == {"path": log_path, "lines": 10, "parsed": 9, "skipped": 1}
+    assert data["summary"] == {
+        "attempts": 12, "failed": 10, "success": 2, "invalid_user": 5,
+        "alerts": 3, "compromises": 1, "ips": 3, "flagged_ips": 2,
+        "first_seen": "2026-04-25 10:30:00", "last_seen": "2026-04-25 11:00:00",
+    }
+    assert data["thresholds"] == {"failed_login": 5, "window_minutes": 10,
+                                  "unique_usernames": 3, "lookback_days": 7}
+
+    # alerts: most severe first, usernames as a list, firewall rule per IP version
+    assert data["alerts"][0]["type"] == "POSSIBLE_COMPROMISE"
+    assert data["alerts"][0]["usernames"] == ["support", "ubuntu", "git", "deploy-bot", "postgres"]
+    assert {a["ip"]: a["block_command"] for a in data["alerts"]} == {
+        "45.33.32.156": "iptables -A INPUT -s 45.33.32.156 -j DROP",
+        "2001:db8::bad": "ip6tables -A INPUT -s 2001:db8::bad -j DROP",
+    }
+    assert data["block_commands"] == ["iptables -A INPUT -s 45.33.32.156 -j DROP",
+                                      "ip6tables -A INPUT -s 2001:db8::bad -j DROP"]
+
+    ips = {r["ip"]: r for r in data["ips"]}
+    assert ips["45.33.32.156"]["alert_types"] == ["POSSIBLE_COMPROMISE", "CREDENTIAL_STUFFING"]
+    assert ips["10.0.0.5"]["flagged"] is False and ips["10.0.0.5"]["block_command"] is None
+
+    # every attempt is in the event list and the chart
+    assert len(data["events"]) == data["events_total"] == 12
+    assert data["events_truncated"] is False
+    assert sum(b["failed"] + b["success"] for b in data["timeline"]["buckets"]) == 12
+    assert data["events"][0] == {"time": "2026-04-25 10:30:00", "ip": "45.33.32.156", "user": "support",
+                                 "status": "FAILED", "method": "password", "invalid": True, "port": 40000}
+
+    top = {u["username"]: u for u in data["usernames"]}
+    assert top["root"] == {"username": "root", "failed": 5, "success": 0, "invalid": False, "ips": 1}
+    assert top["support"]["invalid"] is True
+    assert "alice" not in top     # never failed, not a target
+
+
+def test_data_for_an_empty_log(db):
+    result, log_path = run(db, "")
+    data = dashboard.collect_dashboard_data(result, log_path)
+    assert data["summary"]["attempts"] == 0
+    assert data["summary"]["first_seen"] is None
+    assert data["alerts"] == data["ips"] == data["events"] == data["usernames"] == []
+    assert data["block_commands"] == []
+    assert data["timeline"]["buckets"] == []
+    html = dashboard.render_dashboard(data)
+    assert embedded_data(html) == data
+
+
+def test_missing_parse_stats_are_null_not_errors(db):
+    run(db, ATTACK_LOG)
+    data = dashboard.collect_dashboard_data()
+    assert data["source"] == {"path": None, "lines": None, "parsed": None, "skipped": None}
+
+
+def test_events_capped_keep_the_attacker(db, monkeypatch):
+    # 10 noisy-but-harmless failures AFTER a 5-failure brute force; room for 7 events
+    lines = [make_line(f"Apr 25 09:00:0{i}", "Failed password for root from 6.6.6.6 port 22 ssh2") for i in range(5)]
+    lines += [make_line(f"Apr 25 1{i}:00:00", "Failed password for bob from 10.0.0.9 port 22 ssh2") for i in range(10)]
+    run(db, "\n".join(lines) + "\n")
+    monkeypatch.setattr(dashboard, "MAX_EVENTS", 7)
+
+    data = dashboard.collect_dashboard_data()
+    events = data["events"]
+    assert data["events_total"] == 15 and data["events_truncated"] is True
+    assert [e["ip"] for e in events].count("6.6.6.6") == 5       # all the evidence
+    assert [e["time"] for e in events if e["ip"] == "10.0.0.9"] == ["2026-04-25 18:00:00", "2026-04-25 19:00:00"]
+    assert [e["time"] for e in events] == sorted(e["time"] for e in events)
+    # the chart still counts everything, not just the embedded sample
+    assert sum(b["failed"] for b in data["timeline"]["buckets"]) == 15
+
+
+# --- rendering and injection safety -----------------------------------------------
+
+EVIL_USERS = [
+    "</script><script>alert(1)</script>",
+    "<img src=x onerror=alert(1)>",
+    "__CSP__",
+    "__DASHBOARD_DATA__",
+    "a b c",
+    "&lt;amp&amp;",
+    '"quoted" \\back',
+]
+
+
+def test_attacker_usernames_cannot_break_out_of_the_page(db):
+    # sshd logs whatever username the client sends; these all reach the page
+    lines = [make_line(f"Apr 25 10:00:0{i}", f"Failed password for invalid user {u} from 6.6.6.6 port 22 ssh2")
+             for i, u in enumerate(EVIL_USERS)]
+    run(db, "\n".join(lines) + "\n")
+    data = dashboard.collect_dashboard_data()
+    html = dashboard.render_dashboard(data)
+
+    # nothing the attacker typed appears as markup
+    assert "<script>alert" not in html
+    assert "<img src=x" not in html
+    assert html.count("</script>") == 2          # the data block's and the code's, nothing else
+    # the placeholders were filled once and the usernames survive byte for byte
+    assert embedded_data(html) == data
+    assert [e["user"] for e in embedded_data(html)["events"]] == EVIL_USERS
+    assert " " not in html and " " not in html
+
+
+def test_csp_pins_the_page_script_and_blocks_the_network(db):
+    run(db, ATTACK_LOG)
+    html = dashboard.render_dashboard(dashboard.collect_dashboard_data())
+    csp = CSP_META.search(html).group(1)
+
+    scripts = dashboard.SCRIPT_PATTERN.findall(html)
+    assert scripts, "template has no executable script"
+    for body in scripts:
+        digest = base64.b64encode(hashlib.sha256(body.encode()).digest()).decode()
+        assert f"'sha256-{digest}'" in csp
+    assert "default-src 'none'" in csp
+    assert "unsafe-inline" not in csp.split("script-src")[1].split(";")[0]
+    # no remote resources anywhere in the page
+    assert not re.search(r'(src|href)\s*=\s*["\']?(https?:)?//', html)
+
+
+def test_template_needs_both_placeholders():
+    with pytest.raises(ValueError):
+        dashboard.render_dashboard({}, template="<html>__CSP__</html>")
+    with pytest.raises(ValueError):
+        dashboard.render_dashboard({}, template="__CSP__ __DASHBOARD_DATA__ __DASHBOARD_DATA__")
+
+
+def test_generate_dashboard_writes_the_file(db):
+    result, log_path = run(db, ATTACK_LOG)
+    path = dashboard.generate_dashboard(result, log_path)
+    assert path == config.DASHBOARD_PATH
+    html = open(path, encoding="utf-8").read()
+    assert embedded_data(html)["summary"]["alerts"] == 3
+    assert database.get_all_alerts()   # dashboard is read-only: the db is untouched

@@ -8,6 +8,7 @@ import src.database as database
 from src.parser   import parse_log_file
 from src.analyzer import run_all_detections
 from src.reporter import generate_report
+from src.dashboard import generate_dashboard
 
 
 def setup():
@@ -43,6 +44,9 @@ def main():
 
     # Step 5: Generate report
     generate_report()
+
+    # Step 6: Generate the HTML dashboard (open reports/dashboard.html in a browser)
+    generate_dashboard(parse_results, log_path)
 
     print("\n[DONE] Analysis complete.")
 

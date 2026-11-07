@@ -12,6 +12,7 @@ COMPROMISE_LOOKBACK_DAYS = 7    # a success this long after a burst is a possibl
 LOG_FILE_PATH = "data/auth.log"
 DATABASE_PATH = "database/security.db"
 REPORT_PATH = "reports/report.txt"
+DASHBOARD_PATH = "reports/dashboard.html"
 
 # --- Alert Severity Levels ---
 SEVERITY_LOW = "LOW"
