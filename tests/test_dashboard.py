@@ -214,6 +214,17 @@ def test_csp_pins_the_page_script_and_blocks_the_network(db):
     assert not re.search(r'(src|href)\s*=\s*["\']?(https?:)?//', html)
 
 
+def test_template_never_parses_data_as_html():
+    # The page builds DOM nodes and sets textContent. These sinks would turn an
+    # attacker's username back into markup, and inline handlers would need
+    # 'unsafe-inline', which the CSP refuses.
+    template = open(dashboard.TEMPLATE_PATH, encoding="utf-8").read()
+    for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write",
+                 "eval(", "new Function", "javascript:"):
+        assert sink not in template, sink
+    assert not re.search(r'<[a-z][^>]*\son[a-z]+\s*=', template), "inline event handler"
+
+
 def test_template_needs_both_placeholders():
     with pytest.raises(ValueError):
         dashboard.render_dashboard({}, template="<html>__CSP__</html>")

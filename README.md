@@ -31,11 +31,14 @@ login patterns, and generates a security report with actionable recommendations.
 - Detects **possible compromise**: a successful login from an IP that was attacking
 - Assigns severity levels (MEDIUM / HIGH / CRITICAL)
 - Generates a text report with IP summaries and firewall commands (`iptables` / `ip6tables`)
+- Generates an HTML dashboard: verdict, activity timeline, alerts, sortable IP table, targeted
+  accounts and a filterable event log, in one offline file
 
 ## Architecture
 
 ```
-auth.log → parser.py → SQLite DB → analyzer.py → reporter.py → report.txt
+auth.log → parser.py → SQLite DB → analyzer.py → reporter.py  → report.txt
+                                                 └→ dashboard.py → dashboard.html
 ```
 
 | Layer | File | Responsibility |
@@ -45,6 +48,7 @@ auth.log → parser.py → SQLite DB → analyzer.py → reporter.py → report.
 | Storage | `src/database.py` | All SQL operations |
 | Analysis | `src/analyzer.py` | Threat detection logic |
 | Output | `src/reporter.py` | Report generation |
+| Output | `src/dashboard.py` + `src/dashboard_template.html` | HTML dashboard |
 | Config | `config.py` | Detection thresholds and file paths |
 
 ## Tech Stack
@@ -72,7 +76,27 @@ sudo python3 main.py /var/log/auth.log # analyze a real server log
 ```
 
 The tool rebuilds `database/security.db` from scratch on every run and writes
-`reports/report.txt`. Both are generated files and are not tracked in git.
+`reports/report.txt` and `reports/dashboard.html`. All three are generated files and are
+not tracked in git.
+
+### Dashboard
+
+Open `reports/dashboard.html` in any browser. It's a single file with no server and no
+network access, so you can copy it off the box or attach it to a ticket.
+
+```bash
+xdg-open reports/dashboard.html      # Linux
+open reports/dashboard.html          # macOS
+```
+
+- All numbers are computed in Python (`collect_dashboard_data()`), so the page always agrees
+  with `report.txt`. The page's JavaScript only draws.
+- Usernames are attacker-controlled. They are embedded as escaped JSON and rendered with
+  `textContent`, and a Content-Security-Policy pins the page's own script by hash and blocks
+  every network request, so a crafted username can't run code or phone home.
+- The event log embeds at most 5,000 attempts. On bigger logs, attempts from alerted IPs are
+  kept first, then the most recent ones; the page says when it is showing a sample. The
+  activity chart and all counts still cover every attempt.
 
 ## Running the tests
 
@@ -147,11 +171,14 @@ failed-login-detector/
 │   ├── parser.py
 │   ├── database.py
 │   ├── analyzer.py
-│   └── reporter.py
+│   ├── reporter.py
+│   ├── dashboard.py
+│   └── dashboard_template.html
 ├── tests/
 │   ├── test_parser.py
 │   ├── test_analyzer.py
-│   └── test_end_to_end.py
+│   ├── test_end_to_end.py
+│   └── test_dashboard.py
 ├── main.py
 ├── config.py
 ├── requirements-dev.txt
@@ -163,7 +190,6 @@ failed-login-detector/
 - Real-time log monitoring (`--follow`) instead of static file parsing
 - JSON alert output for ingestion by a SIEM (Splunk/Wazuh)
 - Email/Slack alert notifications
-- Web dashboard (Flask) for visualizing alerts
 - GeoIP lookup for attacker IP addresses
 
 ## Author
