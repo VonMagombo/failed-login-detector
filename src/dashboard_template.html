@@ -726,14 +726,15 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
   const eventsPerIp = new Map();
   for (const e of EVENTS) eventsPerIp.set(e.ip, (eventsPerIp.get(e.ip) || 0) + 1);
 
-  // A compromise alert's last_seen is the accepted login. The embedded events
-  // hold every attempt from alerted IPs first, so the login row is there.
+  // A compromise alert names its account (alert.account). The matching event
+  // row is looked up only to highlight it in the event log; alerted IPs'
+  // attempts are embedded first, so it is there unless the cap was hit.
   const COMPROMISES = ALERTS.filter((a) => a.type === "POSSIBLE_COMPROMISE").map((a) => ({
     alert: a,
     login: EVENTS.find((e) => e.ip === a.ip && e.status === "SUCCESS" && e.time === a.last_seen) || null,
   }));
   const compromiseRows = new Set(COMPROMISES.filter((c) => c.login).map((c) => c.login));
-  const compromisedUsers = new Set(COMPROMISES.filter((c) => c.login).map((c) => c.login.user));
+  const compromisedUsers = new Set(COMPROMISES.filter((c) => c.alert.account != null).map((c) => c.alert.account));
   const worstAlert = ALERTS.length ? worstOf(ALERTS) : null;
   const alertIps = new Set(ALERTS.map((a) => a.ip));
 
@@ -778,7 +779,7 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
       const a = first.alert;
       kicker.append(badge("CRITICAL"), el("span", { class: "kicker-word", text: COMPROMISES.length === 1 ? "Possible compromise" : COMPROMISES.length + " possible compromises" }),
         el("span", { text: "a successful login right after an attack burst" }));
-      const user = first.login ? first.login.user : null;
+      const user = a.account;
       const title = el("h1", { class: "hero-title", id: "verdict-title" });
       if (user != null) title.append(el("code", { text: a.ip }), " got in as ", el("code", { text: userText(user) }));
       else title.append(el("code", { text: a.ip }), " logged in after an attack");
@@ -790,7 +791,7 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
       const facts = el("dl", { class: "facts" }, [
         fact("Account", user != null ? userText(user) : "see details", target ? plural(target.failed, "failure") + " on it from " + plural(target.ips, "IP") : null),
         fact("Source IP", a.ip, plural((alertsByIp.get(a.ip) || []).length, "alert")),
-        fact("Accepted at", stamp(a.last_seen, true), first.login ? first.login.method + " login" : null),
+        fact("Accepted at", stamp(a.last_seen, true), a.account_method ? a.account_method + " login" : null),
         fact("Failures before", num(a.failed_count), "from " + stamp(a.first_seen) + ", " + between(a.first_seen, a.last_seen) + " earlier"),
       ]);
       parts.push(facts);
@@ -805,7 +806,7 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
           list.append(el("li", null, [
             badge("CRITICAL"),
             ipButton(c.alert.ip),
-            el("span", null, ["as ", el("span", { class: "mono", text: c.login ? userText(c.login.user) : "?" })]),
+            el("span", null, ["as ", el("span", { class: "mono", text: c.alert.account != null ? userText(c.alert.account) : "?" })]),
             el("span", { class: "dim mono", text: stamp(c.alert.last_seen, true) }),
             el("span", { class: "dim", text: "after " + plural(c.alert.failed_count, "failure") }),
           ]));
