@@ -121,6 +121,7 @@ def test_data_matches_pipeline(db):
     ips = {r["ip"]: r for r in data["ips"]}
     assert ips["45.33.32.156"]["alert_types"] == ["POSSIBLE_COMPROMISE", "CREDENTIAL_STUFFING"]
     assert ips["10.0.0.5"]["flagged"] is False and ips["10.0.0.5"]["block_command"] is None
+    assert ips["2001:db8::bad"]["grep_command"] == f"grep -Fwi -- 2001:db8::bad {log_path}"
 
     # every attempt is in the event list and the chart
     assert len(data["events"]) == data["events_total"] == 12
@@ -226,6 +227,28 @@ def test_template_never_parses_data_as_html():
                  "eval(", "new Function", "javascript:"):
         assert sink not in template, sink
     assert not re.search(r'<[a-z][^>]*\son[a-z]+\s*=', template), "inline event handler"
+
+
+@pytest.mark.parametrize("source", ["evil;rm -rf ~", "$(reboot)", "`id`", "a'b"])
+def test_grep_command_quotes_hostile_sources(source):
+    # sshd UseDNS logs a hostname, and the attacker controls its PTR record
+    import shlex
+    cmd = dashboard.grep_command(source, "/var/log/auth.log")
+    assert shlex.split(cmd) == ["grep", "-Fwi", "--", source, "/var/log/auth.log"]
+    assert dashboard.grep_command(source, None) is None
+
+
+def test_page_exposes_invisible_characters_but_keeps_newlines():
+    # The page shows "‮toor" as "[U+202E]toor", so a username can't
+    # display reversed or pass for another account. The character class is
+    # plain \uXXXX ranges, which Python's re reads the same way JavaScript does.
+    template = open(dashboard.TEMPLATE_PATH, encoding="utf-8").read()
+    invisible = re.compile(re.search(r"const INVISIBLE = /(\[.*?\])/g;", template).group(1))
+    for char in "‮‭⁦​‍‏﻿­\u0000\u001b\r؜":
+        assert invisible.match(char), repr(char)
+    # newline and tab lay out the page's own command lists ("Copy all")
+    for char in "\n\t aZ0.:-_/éا中":
+        assert not invisible.match(char), repr(char)
 
 
 def test_template_needs_both_placeholders():

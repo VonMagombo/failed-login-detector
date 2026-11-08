@@ -318,6 +318,7 @@ button { font: inherit; color: inherit; }
 .sw-window { width: 16px; background: var(--crit-tint); box-shadow: inset 0 3px 0 var(--crit); border-radius: 1px; }
 .chart { position: relative; min-height: 120px; border-radius: 4px; }
 .chart svg { display: block; overflow: visible; }
+code, .mono, .ip-link, .user-cell, .fchip { unicode-bidi: isolate; }
 .chart-caption { margin-top: 8px; font-size: 12px; color: var(--muted); }
 .chart .gridline { stroke: var(--grid); stroke-width: 1; shape-rendering: crispEdges; }
 .chart .baseline { stroke: var(--axis); stroke-width: 1; shape-rendering: crispEdges; }
@@ -375,8 +376,9 @@ details.data-table .table-wrap { max-height: 280px; margin-top: 8px; border: 1px
 .acct-list { list-style: none; margin: 0; padding: 6px 0; }
 .acct { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 10px; padding: 6px 16px; align-items: baseline; }
 .acct:hover { background: var(--row-hover); }
-.acct-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
-.acct-name .ip-link { white-space: pre; }
+.acct-name { min-width: 0; display: flex; align-items: baseline; gap: 6px; font-size: 13px; }
+.acct-name .ip-link { white-space: pre; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.acct-name .tag { flex: none; }
 .acct-nums { font: 12px var(--mono); color: var(--text-2); white-space: nowrap; }
 .acct-nums b { color: var(--text); font-weight: 650; }
 .acct-bar { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--grid); overflow: hidden; }
@@ -453,6 +455,9 @@ tr.flagged td:first-child { box-shadow: inset 3px 0 0 var(--sev); }
 .log-status { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; padding: 8px 16px; font-size: 12.5px; color: var(--text-2); border-bottom: 1px solid var(--line); }
 .log-status b { color: var(--text); font-weight: 650; }
 .trunc { color: var(--muted); }
+.trunc.partial { color: var(--text-2); }
+.trunc.partial b { color: var(--high-ink); }
+.trunc.partial code { overflow-wrap: anywhere; user-select: all; }
 .st { display: inline-flex; align-items: center; gap: 6px; font: 600 11px/1.4 var(--mono); letter-spacing: .05em; }
 .st::before { content: ""; width: 8px; height: 8px; border-radius: 2px; }
 .st-failed { color: var(--text-2); }
@@ -547,7 +552,7 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
   </section>
 
   <section class="panel" id="log" aria-labelledby="log-title">
-    <div class="panel-head"><h2 id="log-title" tabindex="-1">Event log</h2><span class="count" id="log-count"></span><span class="meta">raw attempts, oldest first</span></div>
+    <div class="panel-head"><h2 id="log-title" tabindex="-1">Event log</h2><span class="count" id="log-count"></span><span class="meta">parsed attempts, oldest first</span></div>
     <div id="log-body"></div>
   </section>
 </main>
@@ -595,6 +600,17 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
   // --- DOM helpers ---------------------------------------------------------
   const $ = (id) => document.getElementById(id);
 
+  // Usernames are attacker text. Control, zero-width and bidi-override
+  // characters would let "\u202Etoor" display as "root", or make two
+  // different accounts look identical, so every displayed string shows them
+  // as [U+XXXX]. Applied in el() and svg(), the only ways text reaches the page.
+  // data-* attributes keep the raw value: filters compare against the data.
+  // Tab and newline are exempt: the page's own command lists use them, and a
+  // log line can't carry either inside a username.
+  const INVISIBLE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]/g;
+  const visible = (text) => String(text).replace(INVISIBLE, (c) => "[U+" + c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0") + "]");
+  const SHOWN_ATTRS = new Set(["title", "aria-label", "placeholder"]);
+
   function el(tag, props, children) {
     const node = document.createElement(tag);
     if (props) {
@@ -602,14 +618,14 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
         const value = props[key];
         if (value == null || value === false) continue;
         if (key === "class") node.className = value;
-        else if (key === "text") node.textContent = value;
-        else node.setAttribute(key, value === true ? "" : String(value));
+        else if (key === "text") node.textContent = visible(value);
+        else node.setAttribute(key, value === true ? "" : SHOWN_ATTRS.has(key) ? visible(value) : String(value));
       }
     }
     if (children != null) {
       for (const child of [].concat(children)) {
         if (child == null || child === false) continue;
-        node.append(child instanceof Node ? child : String(child));
+        node.append(child instanceof Node ? child : visible(child));
       }
     }
     return node;
@@ -618,7 +634,7 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
   function svg(tag, attrs, text) {
     const node = document.createElementNS(SVG_NS, tag);
     if (attrs) for (const key of Object.keys(attrs)) node.setAttribute(key, attrs[key]);
-    if (text != null) node.textContent = text;
+    if (text != null) node.textContent = visible(text);
     return node;
   }
 
@@ -778,7 +794,7 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
       const first = COMPROMISES[0];
       const a = first.alert;
       kicker.append(badge("CRITICAL"), el("span", { class: "kicker-word", text: COMPROMISES.length === 1 ? "Possible compromise" : COMPROMISES.length + " possible compromises" }),
-        el("span", { text: "a successful login right after an attack burst" }));
+        el("span", { text: "a successful login after an attack burst" }));
       const user = a.account;
       const title = el("h1", { class: "hero-title", id: "verdict-title" });
       if (user != null) title.append(el("code", { text: a.ip }), " got in as ", el("code", { text: userText(user) }));
@@ -919,7 +935,7 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
     const tiles = [
       { label: "Attempts", value: s.attempts, sub: s.attempts ? "over " + (duration(spanMs) || "0s") : "none recorded" },
       { label: "Failed", value: s.failed, sub: s.attempts ? pct(s.failed, s.attempts) + " of attempts" : "—" },
-      { label: "Successful", value: s.success, sub: COMPROMISES.length ? plural(COMPROMISES.length, "right after an attack", "right after attacks") : "logins accepted",
+      { label: "Successful", value: s.success, sub: COMPROMISES.length ? plural(COMPROMISES.length, "after an attack", "after attacks") : "logins accepted",
         cls: COMPROMISES.length ? "sev-crit" : null },
       { label: "Invalid user", value: s.invalid_user, sub: "attempts on nonexistent accounts" },
       { label: "Alerts", value: s.alerts, sub: sevText || "none raised", cls: worstAlert ? sev(worstAlert.severity).cls : null },
@@ -1080,10 +1096,12 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
       const lanes = [];
       const items = ipLanes.map((g) => {
         const x1 = X(g.s), x2 = Math.max(X(g.e), x1 + 4);
-        let text = sev(g.worst.severity).short + " " + g.ip;
+        // IPv6 is at most 39 characters; anything longer is a hostname, cut it.
+        let text = sev(g.worst.severity).short + " " + (g.ip.length > 39 ? g.ip.slice(0, 38) + "…" : g.ip);
         const tw = text.length * CHAR_W;
         let labelX = x2 + 5, anchor = "start";
         if (labelX + tw > W - M.r) { labelX = x1 - 5; anchor = "end"; }
+        if (anchor === "end" && labelX - tw < 0) text = "";   // fits neither side: tooltip names it
         const footStart = anchor === "end" ? labelX - tw : x1;
         const footEnd = anchor === "start" ? labelX + tw : x2;
         let lane = lanes.findIndex((end) => end + 10 <= footStart);
@@ -1132,7 +1150,7 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
         hit.addEventListener("pointerenter", (ev) => { const r = host.getBoundingClientRect(); showLane(it.g, ev.clientX - r.left, ev.clientY - r.top); });
         hit.addEventListener("pointermove", (ev) => { const r = host.getBoundingClientRect(); place(ev.clientX - r.left, ev.clientY - r.top); });
         hit.addEventListener("pointerleave", hide);
-        hit.addEventListener("click", () => applyLogFilter({ ip: it.g.ip }, true));
+        hit.addEventListener("click", () => applyLogFilter({ ip: it.g.ip, user: null }, true));
         row.append(hit);
         gLanes.append(row);
       }
@@ -1415,7 +1433,8 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
   // --- event log -----------------------------------------------------------------
   const logState = { text: "", status: "ALL", ip: null, user: null, limit: PAGE };
   // Lower-cased search text per event, built once so filtering 5,000 rows is a tight loop.
-  const HAY = EVENTS.map((e) => (e.time + " " + e.ip + " " + e.user + " " + e.method + " " + e.port + " " + e.status + (e.invalid ? " invalid" : "")).toLowerCase());
+  const HAY = EVENTS.map((e) => (e.time + " " + stamp(e.time) + " " + e.ip + " " + e.user + " " + e.method + " " + e.port + " " +
+    (e.status === "SUCCESS" ? "accepted success" : "failed") + (e.invalid ? " invalid" : "")).toLowerCase());
   let logEls = null;
 
   function buildLog() {
@@ -1439,7 +1458,7 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
     const tbody = el("tbody");
     const table = el("table", null, [
       el("caption", { class: "sr-only", text: "Login attempts" }),
-      el("thead", null, [el("tr", null, ["Time", "Status", "Source IP", "User", "Method", "Port"].map((h, i) =>
+      el("thead", null, [el("tr", null, ["Time", "Status", "Source IP", "User", "Method", "Src port"].map((h, i) =>
         el("th", { scope: "col", class: i === 5 ? "num" : null, text: h })))]),
       tbody,
     ]);
@@ -1525,7 +1544,16 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
     if (!matched.length) statusParts.push(el("span", null, [el("b", { text: "0" }), " of " + num(EVENTS.length) + " attempts match these filters"]));
     else if (anyFilter) statusParts.push(el("span", null, ["Showing ", el("b", { text: num(shown) }), " of ", el("b", { text: num(matched.length) }), " matching attempts (" + num(EVENTS.length) + " in this page)"]));
     else statusParts.push(el("span", null, ["Showing ", el("b", { text: num(shown) }), " of ", el("b", { text: num(EVENTS.length) }), " attempts"]));
-    if (DATA.events_truncated) {
+    const ipRow = logState.ip !== null ? IPS.find((r) => r.ip === logState.ip) : null;
+    const embedded = ipRow ? eventsPerIp.get(ipRow.ip) || 0 : 0;
+    if (ipRow && embedded < ipRow.total) {
+      statusParts.push(el("span", { class: "trunc partial" }, [
+        el("b", { text: "Partial: " }),
+        "this page holds " + num(embedded) + " of " + num(ipRow.total) + " attempts from " + ipRow.ip + ".",
+        ipRow.grep_command ? " Every log line mentioning it: " : " The rest are only in the source log.",
+        ipRow.grep_command ? el("code", { class: "mono", text: ipRow.grep_command }) : null,
+      ]));
+    } else if (DATA.events_truncated) {
       statusParts.push(el("span", { class: "trunc", text: "This page embeds " + num(EVENTS.length) + " of " + num(DATA.events_total) +
         " attempts: every attempt from alerting IPs, then the most recent others. Counts and the chart cover all " + num(DATA.events_total) + "." }));
     }

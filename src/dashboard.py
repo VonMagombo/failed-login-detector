@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 from collections import Counter
 from datetime import datetime, timedelta
 
@@ -53,6 +54,19 @@ def floor_time(dt, minutes):
     epoch = datetime(1970, 1, 1)
     elapsed = int((dt - epoch).total_seconds() // 60)
     return epoch + timedelta(minutes=elapsed - elapsed % minutes)
+
+
+def grep_command(source, log_path):
+    """
+    A command that prints the raw log lines mentioning one source, for when
+    the page only embeds some of its attempts. -w keeps 1.2.3.4 from matching
+    11.2.3.4; -i matches IPv6 written in either case. Both arguments are
+    shell-quoted: a hostname source is attacker-chosen text that will be pasted
+    into a root shell.
+    """
+    if not log_path:
+        return None
+    return f"grep -Fwi -- {shlex.quote(source)} {shlex.quote(log_path)}"
 
 
 def build_timeline(logs):
@@ -216,6 +230,7 @@ def collect_dashboard_data(parse_results=None, log_path=None, generated_at=None)
             "flagged":        bool(r['is_flagged']),
             "alert_types":    alert_types.get(r['ip_address'], []),
             "block_command":  block_command(r['ip_address']) if r['is_flagged'] else None,
+            "grep_command":   grep_command(r['ip_address'], log_path),
         } for r in ip_summary],
         "block_commands":   [block_command(ip) for ip in unique_ips(alerts)],
         "timeline":         build_timeline(logs),
