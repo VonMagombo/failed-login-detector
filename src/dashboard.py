@@ -150,6 +150,33 @@ def collect_dashboard_data(parse_results=None, log_path=None, generated_at=None)
     failed  = sum(1 for r in logs if r['status'] == 'FAILED')
     events  = select_events(logs, set(alert_types))
 
+    # A compromise alert ends at the successful login (analyzer sets last_seen
+    # to it). Look that login up, so the page can name the account without
+    # parsing the details sentence. First match in file order, like the analyzer.
+    logins = {}
+    for r in logs:
+        if r['status'] == 'SUCCESS':
+            logins.setdefault((r['ip_address'], r['timestamp']), r)
+
+    def alert_entry(a):
+        login = None
+        if a['alert_type'] == 'POSSIBLE_COMPROMISE':
+            login = logins.get((a['ip_address'], a['last_seen']))
+        return {
+            "severity":       a['severity'],
+            "type":           a['alert_type'],
+            "ip":             a['ip_address'],
+            "failed_count":   a['failed_count'],
+            "usernames":      a['usernames_tried'].split(', ') if a['usernames_tried'] else [],
+            "first_seen":     a['first_seen'],
+            "last_seen":      a['last_seen'],
+            "details":        a['details'],
+            "block_command":  block_command(a['ip_address']),
+            # the account that logged in and how; None unless POSSIBLE_COMPROMISE
+            "account":        login['username'] if login else None,
+            "account_method": login['auth_method'] if login else None,
+        }
+
     return {
         "schema":       SCHEMA_VERSION,
         "generated_at": generated_at or datetime.now().strftime(TIME_FORMAT),
@@ -177,17 +204,7 @@ def collect_dashboard_data(parse_results=None, log_path=None, generated_at=None)
             "first_seen":     logs[0]['timestamp'] if logs else None,
             "last_seen":      logs[-1]['timestamp'] if logs else None,
         },
-        "alerts": [{
-            "severity":       a['severity'],
-            "type":           a['alert_type'],
-            "ip":             a['ip_address'],
-            "failed_count":   a['failed_count'],
-            "usernames":      a['usernames_tried'].split(', ') if a['usernames_tried'] else [],
-            "first_seen":     a['first_seen'],
-            "last_seen":      a['last_seen'],
-            "details":        a['details'],
-            "block_command":  block_command(a['ip_address']),
-        } for a in alerts],
+        "alerts":           [alert_entry(a) for a in alerts],
         "ips": [{
             "ip":             r['ip_address'],
             "total":          r['total_attempts'],

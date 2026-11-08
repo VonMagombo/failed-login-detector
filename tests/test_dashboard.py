@@ -108,6 +108,9 @@ def test_data_matches_pipeline(db):
     # alerts: most severe first, usernames as a list, firewall rule per IP version
     assert data["alerts"][0]["type"] == "POSSIBLE_COMPROMISE"
     assert data["alerts"][0]["usernames"] == ["support", "ubuntu", "git", "deploy-bot", "postgres"]
+    # the compromise names the account that got in; other alerts don't have one
+    assert (data["alerts"][0]["account"], data["alerts"][0]["account_method"]) == ("git", "password")
+    assert [a["account"] for a in data["alerts"][1:]] == [None, None]
     assert {a["ip"]: a["block_command"] for a in data["alerts"]} == {
         "45.33.32.156": "iptables -A INPUT -s 45.33.32.156 -j DROP",
         "2001:db8::bad": "ip6tables -A INPUT -s 2001:db8::bad -j DROP",
