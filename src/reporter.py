@@ -1,5 +1,6 @@
 # src/reporter.py
 import ipaddress
+import json
 import config
 import src.database as database
 from datetime import datetime
@@ -13,6 +14,21 @@ def get_severity_symbol(severity):
         "CRITICAL": "[***]"
     }
     return symbols.get(severity, "[?]")
+
+
+def format_usernames(stored):
+    """
+    The usernames_tried column (a JSON list) as one readable line.
+    Plain names print as-is. A name that would read as something else
+    (contains a comma or quote, has edge whitespace, is empty) is printed
+    JSON-quoted, so "x, root, admin" can't pass for three accounts.
+    """
+    names = json.loads(stored) if stored else []
+    def show(name):
+        if not name or name != name.strip() or any(c in name for c in ',"\\'):
+            return json.dumps(name)
+        return name
+    return ", ".join(show(n) for n in names)
 
 
 def unique_ips(alerts):
@@ -72,7 +88,7 @@ def generate_report():
             lines.append(f"     Type       : {alert['alert_type']}")
             lines.append(f"     IP Address : {alert['ip_address']}")
             lines.append(f"     Failures   : {alert['failed_count']}")
-            lines.append(f"     Usernames  : {alert['usernames_tried']}")
+            lines.append(f"     Usernames  : {format_usernames(alert['usernames_tried'])}")
             lines.append(f"     First seen : {alert['first_seen']}")
             lines.append(f"     Last seen  : {alert['last_seen']}")
             if alert['details']:

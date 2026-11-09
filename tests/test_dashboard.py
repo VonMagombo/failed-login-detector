@@ -3,6 +3,8 @@ import base64
 import hashlib
 import json
 import re
+import shutil
+import subprocess
 from datetime import datetime
 
 import pytest
@@ -121,7 +123,8 @@ def test_data_matches_pipeline(db):
     ips = {r["ip"]: r for r in data["ips"]}
     assert ips["45.33.32.156"]["alert_types"] == ["POSSIBLE_COMPROMISE", "CREDENTIAL_STUFFING"]
     assert ips["10.0.0.5"]["flagged"] is False and ips["10.0.0.5"]["block_command"] is None
-    assert ips["2001:db8::bad"]["grep_command"] == f"grep -Fwi -- 2001:db8::bad {log_path}"
+    assert ips["2001:db8::bad"]["grep_command"] == (
+        f"grep -E -- ' from (2001:db8::bad) port [0-9]+( ssh[0-9])?(\\]|:.*)?[[:space:]]*$' {log_path}")
 
     # every attempt is in the event list and the chart
     assert len(data["events"]) == data["events_total"] == 12
@@ -154,6 +157,24 @@ def test_missing_parse_stats_are_null_not_errors(db):
     assert data["source"] == {"path": None, "lines": None, "parsed": None, "skipped": None}
 
 
+def test_events_capped_keep_the_compromise_login(db, monkeypatch):
+    # An attacker gets in, then floods the log from the same IP. Recency alone
+    # would keep only the flood and drop the login and the burst before it.
+    lines = [make_line(f"Apr 25 09:00:0{i}", "Failed password for root from 6.6.6.6 port 22 ssh2") for i in range(5)]
+    lines.append(make_line("Apr 25 09:01:00", "Accepted password for deploy from 6.6.6.6 port 22 ssh2"))
+    lines += [make_line(f"Apr 25 1{i // 60}:{i % 60:02d}:00", "Failed password for x from 6.6.6.6 port 22 ssh2")
+              for i in range(20)]
+    run(db, "\n".join(lines) + "\n")
+    monkeypatch.setattr(dashboard, "MAX_EVENTS", 8)
+
+    events = dashboard.collect_dashboard_data()["events"]
+    assert len(events) == 8
+    assert events[:6] == [e for e in events if e["time"] < "2026-04-25 09:02:00"]   # burst + login all kept
+    assert events[5]["status"] == "SUCCESS" and events[5]["user"] == "deploy"
+    # then the flood's own brute-force window (10:00-10:10), newest first
+    assert [e["time"] for e in events[6:]] == ["2026-04-25 10:09:00", "2026-04-25 10:10:00"]
+
+
 def test_events_capped_keep_the_attacker(db, monkeypatch):
     # 10 noisy-but-harmless failures AFTER a 5-failure brute force; room for 7 events
     lines = [make_line(f"Apr 25 09:00:0{i}", "Failed password for root from 6.6.6.6 port 22 ssh2") for i in range(5)]
@@ -178,7 +199,7 @@ EVIL_USERS = [
     "<img src=x onerror=alert(1)>",
     "__CSP__",
     "__DASHBOARD_DATA__",
-    "a b c",
+    "a\u2028b\u2029c",
     "&lt;amp&amp;",
     '"quoted" \\back',
 ]
@@ -199,7 +220,23 @@ def test_attacker_usernames_cannot_break_out_of_the_page(db):
     # the placeholders were filled once and the usernames survive byte for byte
     assert embedded_data(html) == data
     assert [e["user"] for e in embedded_data(html)["events"]] == EVIL_USERS
-    assert " " not in html and " " not in html
+    assert "\u2028" not in html and "\u2029" not in html
+
+
+def test_a_username_with_commas_cannot_forge_the_accounts_list(db):
+    # One attacker username that reads like three accounts. Joined with ", "
+    # and split again, it came back as x / root / admin.
+    from src.reporter import generate_report
+    lines = [make_line(f"Apr 25 10:00:0{i}", f"Failed password for invalid user {u} from 6.6.6.6 port 22 ssh2")
+             for i, u in enumerate(["x, root, admin", "bob", "carol", "dave ", "eve"])]
+    run(db, "\n".join(lines) + "\n")
+
+    data = dashboard.collect_dashboard_data()
+    assert data["alerts"][0]["usernames"] == ["x, root, admin", "bob", "carol", "dave ", "eve"]
+
+    generate_report()
+    report = open(config.REPORT_PATH, encoding="utf-8").read()
+    assert 'Usernames  : "x, root, admin", bob, carol, "dave ", eve' in report
 
 
 def test_csp_pins_the_page_script_and_blocks_the_network(db):
@@ -233,21 +270,51 @@ def test_template_never_parses_data_as_html():
 def test_grep_command_quotes_hostile_sources(source):
     # sshd UseDNS logs a hostname, and the attacker controls its PTR record
     import shlex
-    cmd = dashboard.grep_command(source, "/var/log/auth.log")
-    assert shlex.split(cmd) == ["grep", "-Fwi", "--", source, "/var/log/auth.log"]
-    assert dashboard.grep_command(source, None) is None
+    cmd = dashboard.grep_command([source], "/var/log/auth.log")
+    argv = shlex.split(cmd)
+    assert argv[:3] == ["grep", "-E", "--"] and argv[4:] == ["/var/log/auth.log"]
+    assert dashboard.grep_command([source], None) is None
+    assert dashboard.grep_command(None, "/var/log/auth.log") is None
+
+
+@pytest.mark.skipif(not shutil.which("grep"), reason="needs grep")
+def test_grep_command_finds_exactly_this_sources_lines(db):
+    lines = [
+        make_line("Apr 25 10:00:00", "Failed password for root from 6.6.6.6 port 22 ssh2"),
+        make_line("Apr 25 10:00:01", "message repeated 2 times: [ Failed password for root from 6.6.6.6 port 22 ssh2]"),
+        make_line("Apr 25 10:00:02", "Accepted publickey for ops from ::ffff:6.6.6.6 port 22 ssh2: ED25519 SHA256:abc"),
+        make_line("Apr 25 10:00:03", "Failed password for 6.6.6.6 from 7.7.7.7 port 22 ssh2"),     # username, not source
+        make_line("Apr 25 10:00:04", "Failed password for root from 16.6.6.6 port 22 ssh2"),       # different IP
+        make_line("Apr 25 10:00:05", "Failed password for root from 2001:DB8::0001 port 22 ssh2"),
+    ]
+    log, log_path = db / "auth.log", str(db / "auth.log")
+    log.write_text("\n".join(lines) + "\n")
+    parse_log_file(log_path, REFERENCE)
+    run_all_detections()
+    ips = {r["ip"]: r for r in dashboard.collect_dashboard_data(None, log_path)["ips"]}
+
+    def grep(ip):
+        out = subprocess.run(ips[ip]["grep_command"], shell=True, capture_output=True, text=True).stdout
+        return out.splitlines()
+
+    assert grep("6.6.6.6") == lines[:3]          # both spellings, repeat line, publickey suffix
+    assert grep("7.7.7.7") == [lines[3]]
+    assert grep("2001:db8::1") == [lines[5]]     # the log's own spelling, not the normalized one
 
 
 def test_page_exposes_invisible_characters_but_keeps_newlines():
-    # The page shows "‮toor" as "[U+202E]toor", so a username can't
+    # The page shows "\u202Etoor" as "[U+202E]toor", so a username can't
     # display reversed or pass for another account. The character class is
     # plain \uXXXX ranges, which Python's re reads the same way JavaScript does.
     template = open(dashboard.TEMPLATE_PATH, encoding="utf-8").read()
-    invisible = re.compile(re.search(r"const INVISIBLE = /(\[.*?\])/g;", template).group(1))
-    for char in "‮‭⁦​‍‏﻿­\u0000\u001b\r؜":
+    js_class = re.search(r"const INVISIBLE = /(\[.*?\])/gu;", template).group(1)
+    # JavaScript's \u{XXXXX} (valid with the u flag) is Python's \UXXXXXXXX
+    invisible = re.compile(re.sub(r"\\u\{([0-9a-fA-F]+)\}", lambda m: "\\U" + m.group(1).rjust(8, "0"), js_class))
+    for char in ("\u202e", "\u202d", "\u2066", "\u200b", "\u200d", "\u200f", "\ufeff", "\u00ad",
+                 "\u0000", "\u001b", "\r", "\u061c", "\u2028", "\U000e0041", "\U000e0100"):
         assert invisible.match(char), repr(char)
     # newline and tab lay out the page's own command lists ("Copy all")
-    for char in "\n\t aZ0.:-_/éا中":
+    for char in "\n\t aZ0.:-_/\u00e9\u0627\u4e2d":
         assert not invisible.match(char), repr(char)
 
 

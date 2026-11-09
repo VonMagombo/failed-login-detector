@@ -94,9 +94,17 @@ open reports/dashboard.html          # macOS
 - Usernames are attacker-controlled. They are embedded as escaped JSON and rendered with
   `textContent`, and a Content-Security-Policy pins the page's own script by hash and blocks
   every network request, so a crafted username can't run code or phone home.
-- The event log embeds at most 5,000 attempts. On bigger logs, attempts from alerted IPs are
-  kept first, then the most recent ones; the page says when it is showing a sample. The
-  activity chart and all counts still cover every attempt.
+- The event log embeds at most 5,000 attempts. On bigger logs the evidence goes in first:
+  the logins behind compromise alerts, then the attempts inside each alert's window, then the
+  rest of the alerted IPs' attempts, then the most recent others. An attacker flooding the log
+  after getting in can't push their own login off the page. The activity chart and all counts
+  still cover every attempt.
+- When the page holds only part of an IP's attempts it says so, and gives a `grep -E` command
+  that prints every line sshd logged for that source, in every spelling the log used
+  (`2001:DB8::0001`, `::ffff:1.2.3.4`). The command is shell-quoted, since a hostname source
+  is attacker-chosen text.
+- Usernames are shown with invisible and direction-changing characters made visible
+  (`[U+202E]toor`), so a crafted name can't display as `root` or pass for another account.
 
 ## Running the tests
 

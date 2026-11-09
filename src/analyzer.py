@@ -1,4 +1,5 @@
 # src/analyzer.py
+import json
 from datetime import datetime, timedelta
 
 import config
@@ -160,7 +161,9 @@ def run_all_detections():
             alert_type      = alert['alert_type'],
             severity        = alert['severity'],
             failed_count    = alert['failed_count'],
-            usernames_tried = ', '.join(alert['usernames_tried']),
+            # JSON, not ', '.join: a username can itself contain ", ", and
+            # "x, root, admin" must not come back as three accounts
+            usernames_tried = json.dumps(alert['usernames_tried']),
             first_seen      = alert['first_seen'],
             last_seen       = alert['last_seen'],
             details         = alert['details'],

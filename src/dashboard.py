@@ -56,17 +56,40 @@ def floor_time(dt, minutes):
     return epoch + timedelta(minutes=elapsed - elapsed % minutes)
 
 
-def grep_command(source, log_path):
+# sshd ends every auth line with "from <source> port <n>"; the parser trusts
+# the LAST occurrence, because the username before it is attacker text.
+SOURCE_IN_LINE = re.compile(r' from (\S+) port \d+')
+ERE_SPECIAL = re.compile(r'([.\[\]()*+?{}|^$\\])')
+
+
+def logged_spellings(rows):
+    """{ip: sorted source strings exactly as written in the log} ("2001:DB8::0001", "::ffff:1.2.3.4")."""
+    spellings = {}
+    for r in rows:
+        found = SOURCE_IN_LINE.findall(r['raw_line'] or "")
+        if found:
+            spellings.setdefault(r['ip_address'], set()).add(found[-1])
+    return {ip: sorted(s) for ip, s in spellings.items()}
+
+
+def grep_command(spellings, log_path):
     """
-    A command that prints the raw log lines mentioning one source, for when
-    the page only embeds some of its attempts. -w keeps 1.2.3.4 from matching
-    11.2.3.4; -i matches IPv6 written in either case. Both arguments are
-    shell-quoted: a hostname source is attacker-chosen text that will be pasted
-    into a root shell.
+    A command printing every log line where sshd recorded one source, for
+    when the page only embeds some of its attempts.
+
+    It matches sshd's own trailing "from <source> port <n>", in every
+    spelling the log used, so a username of "6.6.6.6" doesn't pull in
+    another IP's lines and "2001:DB8::0001" is found for 2001:db8::1.
+    A username crafted to end like an sshd line (": ...") can still add
+    lines; it can't hide real ones.
+    The pattern and path are shell-quoted: a hostname source is
+    attacker-chosen text that will be pasted into a root shell.
     """
-    if not log_path:
+    if not log_path or not spellings:
         return None
-    return f"grep -Fwi -- {shlex.quote(source)} {shlex.quote(log_path)}"
+    sources = "|".join(ERE_SPECIAL.sub(r"\\\1", s) for s in spellings)
+    pattern = f" from ({sources}) port [0-9]+( ssh[0-9])?(\\]|:.*)?[[:space:]]*$"
+    return f"grep -E -- {shlex.quote(pattern)} {shlex.quote(log_path)}"
 
 
 def build_timeline(logs):
@@ -123,17 +146,36 @@ def build_usernames(logs):
     } for u in ranked]
 
 
-def select_events(logs, alerted_ips):
+def select_events(logs, alerts, login_ids):
     """
     The attempts embedded in the page, in time order.
-    Keeps everything when it fits. Otherwise attempts from alerted IPs win
-    (that's the evidence an analyst opens the page for), then the most recent.
+    Keeps everything when it fits. Otherwise, in priority order:
+      0. the successful logins behind compromise alerts (login_ids)
+      1. attempts inside a compromise alert's window (the attack that got in)
+      2. attempts inside any other alert's first..last window, from its IP
+      3. any other attempt from an alerted IP
+      4. everything else
+    and the most recent first within each tier. An IP flooding the log
+    after it got in can't push its own login off the page.
     """
     if len(logs) <= MAX_EVENTS:
         chosen = list(logs)
     else:
+        windows = {}   # ip -> [(tier, first_seen, last_seen)]
+        for a in alerts:
+            rank = 1 if a['alert_type'] == 'POSSIBLE_COMPROMISE' else 2
+            windows.setdefault(a['ip_address'], []).append((rank, a['first_seen'], a['last_seen']))
+
+        def tier(r):
+            if r['id'] in login_ids:
+                return 0
+            spans = windows.get(r['ip_address'])
+            if spans is None:
+                return 4
+            return min((rank for rank, lo, hi in spans if lo <= r['timestamp'] <= hi), default=3)
+
         # logs arrive sorted by (timestamp, id); reversed() makes "most recent first" stable
-        ranked = sorted(reversed(logs), key=lambda r: r['ip_address'] not in alerted_ips)
+        ranked = sorted(reversed(logs), key=tier)
         chosen = sorted(ranked[:MAX_EVENTS], key=lambda r: (r['timestamp'], r['id']))
     return [{
         "time":    r['timestamp'],
@@ -161,9 +203,6 @@ def collect_dashboard_data(parse_results=None, log_path=None, generated_at=None)
         if a['alert_type'] not in types:
             types.append(a['alert_type'])
 
-    failed  = sum(1 for r in logs if r['status'] == 'FAILED')
-    events  = select_events(logs, set(alert_types))
-
     # A compromise alert ends at the successful login (analyzer sets last_seen
     # to it). Look that login up, so the page can name the account without
     # parsing the details sentence. First match in file order, like the analyzer.
@@ -171,6 +210,12 @@ def collect_dashboard_data(parse_results=None, log_path=None, generated_at=None)
     for r in logs:
         if r['status'] == 'SUCCESS':
             logins.setdefault((r['ip_address'], r['timestamp']), r)
+    login_ids = {logins[(a['ip_address'], a['last_seen'])]['id'] for a in alerts
+                 if a['alert_type'] == 'POSSIBLE_COMPROMISE' and (a['ip_address'], a['last_seen']) in logins}
+
+    failed    = sum(1 for r in logs if r['status'] == 'FAILED')
+    events    = select_events(logs, alerts, login_ids)
+    spellings = logged_spellings(logs)
 
     def alert_entry(a):
         login = None
@@ -181,7 +226,7 @@ def collect_dashboard_data(parse_results=None, log_path=None, generated_at=None)
             "type":           a['alert_type'],
             "ip":             a['ip_address'],
             "failed_count":   a['failed_count'],
-            "usernames":      a['usernames_tried'].split(', ') if a['usernames_tried'] else [],
+            "usernames":      json.loads(a['usernames_tried']) if a['usernames_tried'] else [],
             "first_seen":     a['first_seen'],
             "last_seen":      a['last_seen'],
             "details":        a['details'],
@@ -230,7 +275,7 @@ def collect_dashboard_data(parse_results=None, log_path=None, generated_at=None)
             "flagged":        bool(r['is_flagged']),
             "alert_types":    alert_types.get(r['ip_address'], []),
             "block_command":  block_command(r['ip_address']) if r['is_flagged'] else None,
-            "grep_command":   grep_command(r['ip_address'], log_path),
+            "grep_command":   grep_command(spellings.get(r['ip_address']), log_path),
         } for r in ip_summary],
         "block_commands":   [block_command(ip) for ip in unique_ips(alerts)],
         "timeline":         build_timeline(logs),
@@ -252,7 +297,7 @@ def embed_json(data):
     """
     text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     for char, escaped in (("<", "\\u003c"), (">", "\\u003e"), ("&", "\\u0026"),
-                          (" ", "\\u2028"), (" ", "\\u2029")):
+                          ("\u2028", "\\u2028"), ("\u2029", "\\u2029")):
         text = text.replace(char, escaped)
     return text
 

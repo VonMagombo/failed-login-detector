@@ -455,6 +455,11 @@ tr.flagged td:first-child { box-shadow: inset 3px 0 0 var(--sev); }
 .log-status { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; padding: 8px 16px; font-size: 12.5px; color: var(--text-2); border-bottom: 1px solid var(--line); }
 .log-status b { color: var(--text); font-weight: 650; }
 .trunc { color: var(--muted); }
+/* Fixed layout: appending rows never re-measures the ones already drawn. */
+.log-table { table-layout: fixed; min-width: 720px; }
+.log-table td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log-table .c-time { width: 150px; } .log-table .c-status { width: 160px; } .log-table .c-ip { width: 26%; }
+.log-table .c-method { width: 120px; } .log-table .c-port { width: 84px; }
 .trunc.partial { color: var(--text-2); }
 .trunc.partial b { color: var(--high-ink); }
 .trunc.partial code { overflow-wrap: anywhere; user-select: all; }
@@ -578,6 +583,7 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
 
   const SVG_NS = "http://www.w3.org/2000/svg";
   const PAGE = 200;            // event rows rendered per "show more"
+  const MAX_ROWS = 1000;       // rows drawn at once; past this, layout cost per click passes a frame budget
   const IP_PAGE = 100;         // IP rows rendered per "show more"
   const REDUCED_MOTION = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
@@ -607,8 +613,8 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
   // data-* attributes keep the raw value: filters compare against the data.
   // Tab and newline are exempt: the page's own command lists use them, and a
   // log line can't carry either inside a username.
-  const INVISIBLE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]/g;
-  const visible = (text) => String(text).replace(INVISIBLE, (c) => "[U+" + c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0") + "]");
+  const INVISIBLE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2028\u2029\u2066-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+  const visible = (text) => String(text).replace(INVISIBLE, (c) => "[U+" + c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0") + "]");
   const SHOWN_ATTRS = new Set(["title", "aria-label", "placeholder"]);
 
   function el(tag, props, children) {
@@ -678,7 +684,9 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
   const num = (n) => (n == null || Number.isNaN(n) ? "—" : NF.format(n));
   const plural = (n, one, many) => num(n) + " " + (n === 1 ? one : (many || one + "s"));
   const pct = (part, whole) => (whole ? Math.round((part / whole) * 100) + "%" : "—");
-  const userText = (u) => (u === "" ? "(empty)" : u);
+  // "root " must not pass for "root", nor "" for a literal "(empty)". sshd
+  // escapes non-ASCII in usernames, so these markers can't be typed by a client.
+  const userText = (u) => (u === "" ? "∅ empty" : u.replace(/^\s+|\s+$/g, (m) => "␠".repeat(m.length)));
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const pad = (n) => String(n).padStart(2, "0");
 
@@ -811,7 +819,10 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
         fact("Failures before", num(a.failed_count), "from " + stamp(a.first_seen) + ", " + between(a.first_seen, a.last_seen) + " earlier"),
       ]);
       parts.push(facts);
-      const n = eventsPerIp.get(a.ip) || 0;
+      // The IP's real total, not what the page embeds: the partial note in
+      // the event log explains any gap.
+      const ipRow = IPS.find((r) => r.ip === a.ip);
+      const n = ipRow ? ipRow.total : eventsPerIp.get(a.ip) || 0;
       parts.push(el("div", { class: "hero-actions" }, [
         commandBlock(a.block_command, "Block command for " + a.ip),
         el("button", { type: "button", class: "btn btn-primary", "data-filter-ip": a.ip, text: "Show " + plural(n, "attempt") + " from this IP" }),
@@ -857,7 +868,7 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
       const detail = SOURCE.lines == null
         ? "Parse statistics were not recorded for this run."
         : plural(SOURCE.lines, "line") + " read, " + num(SOURCE.parsed) + " parsed, " + num(SOURCE.skipped) + " skipped. Check that the file is an sshd auth log.";
-      parts.push(el("p", { class: "hero-lede" }, [SOURCE.path ? el("code", { text: SOURCE.path }) : "The source", ": ", detail]));
+      parts.push(el("p", { class: "hero-lede" }, SOURCE.path ? [el("code", { text: SOURCE.path }), ": ", detail] : [detail]));
     }
     host.replaceChildren(...parts);
   }
@@ -939,7 +950,7 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
         cls: COMPROMISES.length ? "sev-crit" : null },
       { label: "Invalid user", value: s.invalid_user, sub: "attempts on nonexistent accounts" },
       { label: "Alerts", value: s.alerts, sub: sevText || "none raised", cls: worstAlert ? sev(worstAlert.severity).cls : null },
-      { label: "Source IPs", value: s.ips, sub: s.flagged_ips ? num(s.flagged_ips) + " flagged" : "none flagged", cls: s.flagged_ips ? sev(worstAlert ? worstAlert.severity : "LOW").cls : null },
+      { label: "Source IPs", value: s.ips, sub: s.flagged_ips ? num(s.flagged_ips) + " flagged" : "none flagged", cls: null },
     ];
     $("kpis").replaceChildren(...tiles.map((t) => el("div", { class: "kpi" + (t.cls ? " " + t.cls : "") }, [
       el("div", { class: "kpi-label", text: t.label }),
@@ -1089,27 +1100,43 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
       const bw = plotW / n;
 
       // Alert rows above the plot, one per IP, packed greedily into lanes. The
-      // label is part of each footprint, so labels never overlap. Past
-      // MAX_LANES a row shares the emptiest lane without a label; its tooltip,
-      // the chart table and the alerts list still name it.
-      const MAX_LANES = 5, LANE_H = 17, CHAR_W = 6.6;
+      // label is part of each footprint, so labels never overlap, and every
+      // labelled row starts with its severity as text (never color alone).
+      // Past MAX_LANES the remaining IPs share one overflow row, captioned
+      // with their count per severity.
+      const MAX_LANES = 6, LANE_H = 17, CHAR_W = 6.6;
+      const maxChars = Math.max(12, Math.floor((W - M.l - M.r) / CHAR_W));
       const lanes = [];
-      const items = ipLanes.map((g) => {
+      const overflow = [];
+      const items = [];
+      for (const g of ipLanes) {
         const x1 = X(g.s), x2 = Math.max(X(g.e), x1 + 4);
-        // IPv6 is at most 39 characters; anything longer is a hostname, cut it.
-        let text = sev(g.worst.severity).short + " " + (g.ip.length > 39 ? g.ip.slice(0, 38) + "…" : g.ip);
+        // Cut after visible(): one control character becomes 8 shown ones.
+        const head = sev(g.worst.severity).short + " ";
+        const ip = visible(g.ip);
+        const room = maxChars - head.length;
+        const text = head + (ip.length > room ? ip.slice(0, room - 1) + "…" : ip);
         const tw = text.length * CHAR_W;
         let labelX = x2 + 5, anchor = "start";
         if (labelX + tw > W - M.r) { labelX = x1 - 5; anchor = "end"; }
-        if (anchor === "end" && labelX - tw < 0) text = "";   // fits neither side: tooltip names it
-        const footStart = anchor === "end" ? labelX - tw : x1;
-        const footEnd = anchor === "start" ? labelX + tw : x2;
+        if (anchor === "end" && labelX - tw < M.l) { labelX = M.l; anchor = "start"; }   // neither side: pin left
+        const footStart = Math.min(x1, anchor === "end" ? labelX - tw : labelX);
+        const footEnd = Math.max(x2, anchor === "start" ? labelX + tw : x2);
         let lane = lanes.findIndex((end) => end + 10 <= footStart);
         if (lane < 0 && lanes.length < MAX_LANES) { lanes.push(-Infinity); lane = lanes.length - 1; }
-        if (lane < 0) { lane = lanes.indexOf(Math.min(...lanes)); text = ""; }
-        lanes[lane] = Math.max(lanes[lane], text ? footEnd : x2);
-        return { g, x1, x2, lane, text, labelX, anchor, footStart: text ? footStart : x1, footEnd: text ? footEnd : x2 };
-      });
+        if (lane < 0) { overflow.push({ g, x1, x2 }); continue; }
+        lanes[lane] = footEnd;
+        items.push({ g, x1, x2, lane, text, labelX, anchor, footStart, footEnd });
+      }
+      let overflowCaption = "";
+      if (overflow.length) {
+        const bySev = new Map();
+        for (const o of overflow) { const k = sev(o.g.worst.severity).short; bySev.set(k, (bySev.get(k) || 0) + 1); }
+        overflowCaption = "+" + plural(overflow.length, "more alert IP") + ": " +
+          [...bySev.entries()].map(([k, n]) => n + " " + k).join(", ");
+        if (overflowCaption.length > maxChars) overflowCaption = overflowCaption.slice(0, maxChars - 1) + "…";
+        lanes.push(-Infinity, -Infinity);   // caption row, then the shared segment row
+      }
       const lanesH = lanes.length ? lanes.length * LANE_H + 6 : 0;
       const plotH = narrow ? 150 : 200;
       const top = lanesH + 10;
@@ -1152,6 +1179,18 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
         hit.addEventListener("pointerleave", hide);
         hit.addEventListener("click", () => applyLogFilter({ ip: it.g.ip, user: null }, true));
         row.append(hit);
+        gLanes.append(row);
+      }
+      if (overflow.length) {
+        const capY = 4 + (lanes.length - 2) * LANE_H;
+        gLanes.append(svg("text", { class: "lane-label", x: M.l, y: capY + 11 }, overflowCaption));
+        const row = svg("g");
+        for (const o of overflow) {
+          for (const w of o.g.list) {
+            const x1 = X(w.s), x2 = Math.max(X(w.e), x1 + 4);
+            row.append(svg("rect", { class: "lane-seg " + sev(w.a.severity).cls, x: x1, y: capY + LANE_H + 5, width: x2 - x1, height: 5, rx: 2 }));
+          }
+        }
         gLanes.append(row);
       }
 
@@ -1456,8 +1495,9 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
     const filters = el("div", { class: "filters", "aria-label": "Active filters" });
     const status = el("div", { class: "log-status" });
     const tbody = el("tbody");
-    const table = el("table", null, [
+    const table = el("table", { class: "log-table" }, [
       el("caption", { class: "sr-only", text: "Login attempts" }),
+      el("colgroup", null, ["c-time", "c-status", "c-ip", "c-user", "c-method", "c-port"].map((c) => el("col", { class: c }))),
       el("thead", null, [el("tr", null, ["Time", "Status", "Source IP", "User", "Method", "Src port"].map((h, i) =>
         el("th", { scope: "col", class: i === 5 ? "num" : null, text: h })))]),
       tbody,
@@ -1504,11 +1544,14 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
     return chip;
   }
 
-  function renderLog() {
+  // append=true ("Show more") adds the next page of already-matched rows
+  // instead of rebuilding the table, so each click costs one page of layout.
+  function renderLog(append) {
     if (!logEls) return;
     const terms = logState.text.toLowerCase().split(/\s+/).filter(Boolean);
-    const matched = [];
-    for (let i = 0; i < EVENTS.length; i++) {
+    const reuse = Boolean(append && logEls.matched);
+    const matched = reuse ? logEls.matched : [];
+    for (let i = 0; !reuse && i < EVENTS.length; i++) {
       const e = EVENTS[i];
       if (logState.status !== "ALL" && e.status !== logState.status) continue;
       if (logState.ip !== null && e.ip !== logState.ip) continue;
@@ -1524,8 +1567,12 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
 
     const frag = document.createDocumentFragment();
     const shown = Math.min(matched.length, logState.limit);
-    for (let i = 0; i < shown; i++) frag.append(logRow(matched[i]));
-    logEls.tbody.replaceChildren(frag);
+    const from = append ? logEls.shown : 0;
+    for (let i = from; i < shown; i++) frag.append(logRow(matched[i]));
+    if (append) logEls.tbody.append(frag);
+    else logEls.tbody.replaceChildren(frag);
+    logEls.matched = matched;
+    logEls.shown = shown;
 
     for (const b of logEls.seg.children) b.setAttribute("aria-pressed", String(b.getAttribute("data-status") === logState.status));
 
@@ -1550,7 +1597,7 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
       statusParts.push(el("span", { class: "trunc partial" }, [
         el("b", { text: "Partial: " }),
         "this page holds " + num(embedded) + " of " + num(ipRow.total) + " attempts from " + ipRow.ip + ".",
-        ipRow.grep_command ? " Every log line mentioning it: " : " The rest are only in the source log.",
+        ipRow.grep_command ? " Every line sshd logged for it: " : " The rest are only in the source log.",
         ipRow.grep_command ? el("code", { class: "mono", text: ipRow.grep_command }) : null,
       ]));
     } else if (DATA.events_truncated) {
@@ -1562,10 +1609,12 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
     logEls.foot.replaceChildren();
     if (!matched.length) {
       logEls.foot.append(el("span", { text: "Nothing to show. Loosen a filter or clear them all." }));
+    } else if (matched.length > shown && shown >= MAX_ROWS) {
+      logEls.foot.append(el("span", { text: num(matched.length - shown) + " more match. Filter by IP, user, status or text to reach them." }));
     } else if (matched.length > shown) {
       const left = matched.length - shown;
-      const more = el("button", { type: "button", class: "btn", text: "Show " + num(Math.min(PAGE, left)) + " more" });
-      more.addEventListener("click", () => { logState.limit += PAGE; renderLog(); });
+      const more = el("button", { type: "button", class: "btn", text: "Show " + num(Math.min(PAGE, left, MAX_ROWS - shown)) + " more" });
+      more.addEventListener("click", () => { logState.limit = Math.min(logState.limit + PAGE, MAX_ROWS); renderLog(true); });
       logEls.foot.append(more, el("span", { text: num(left) + " not shown" }));
     }
   }
