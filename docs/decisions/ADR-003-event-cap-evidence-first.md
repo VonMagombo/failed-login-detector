@@ -28,9 +28,12 @@ filled in this order, most recent first within each tier (`select_events()`):
 The page says when it holds a sample. When an IP filter shows only part of that IP's attempts, it
 says how many of how many, and gives a `grep` command for every line sshd logged for that source.
 
-In the browser, the event table draws 200 rows per "Show more", up to 1,000 rows (`MAX_ROWS`).
-Past that it asks the analyst to filter. Measured on 5,000 events, drawing beyond about 4,000 rows
-took over 100 ms per click; up to 1,000 it stayed near 50 ms.
+In the browser, the event table draws 200 rows per "Show more" and appends them instead of
+redrawing the table, with fixed column widths, so each click costs one page of layout (measured
+33-100 ms per click on 5,000 events). Every embedded row is reachable: an earlier 1,000-row
+display cap was removed after review showed it hid a compromise login behind the hero's own
+"Show attempts" button. The hero also has "Show the login", which filters to the IP's
+successful logins in one click.
 
 ## Alternatives Considered
 
@@ -44,8 +47,7 @@ took over 100 ms per click; up to 1,000 it stayed near 50 ms.
 - Rejected: non-deterministic output for the same log, and still drops evidence.
 
 ### Virtual scrolling for the table
-- Not chosen yet: more code for a case filters already handle. Revisit if analysts need to scroll
-  past 1,000 rows.
+- Not chosen yet: more code than appending pages needs at 5,000 rows. Revisit if MAX_EVENTS grows.
 
 ## Consequences
 - An alert whose window alone holds more than 5,000 attempts is still sampled (newest first). The

@@ -8,8 +8,8 @@ import re
 # bidi controls and zero-width characters. The dashboard escapes the same set
 # in its JavaScript visible().
 NONPRINTABLE = re.compile(
-    "[\x00-\x08\x0b-\x1f\x7f-\x9f­؜​-‏  "
-    "‪-‮⁠-⁤⁦-⁯﻿\U000e0000-\U000e007f]"
+    "[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u061c\u200b-\u200f\u2028\u2029"
+    "\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\U000e0000-\U000e007f]"
 )
 
 
