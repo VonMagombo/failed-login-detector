@@ -182,6 +182,20 @@ def test_lookback_boundary():
     assert detect_compromise(timeline(*outside)) == []
 
 
+def test_lookback_boundary_counts_the_failure_exactly_on_the_edge():
+    # The first failure is exactly 7 days old: it is inside, so it's in the count
+    alert = detect_compromise(timeline(*[ev(i) for i in range(5)], ev(7 * 86400, status="SUCCESS")))[0]
+    assert (alert["failed_count"], alert["first_seen"]) == (5, "2026-04-25 10:00:00")
+
+
+def test_compromise_burst_spanning_exactly_the_window():
+    # 5 failures spread over exactly 10 minutes are a burst (same rule as brute force)
+    edge = [ev(s) for s in (0, 150, 300, 450, 600)]
+    assert len(detect_compromise(timeline(*edge, ev(700, status="SUCCESS")))) == 1
+    over = [ev(s) for s in (0, 150, 300, 450, 601)]
+    assert detect_compromise(timeline(*over, ev(700, status="SUCCESS"))) == []
+
+
 # --- Gaps found by mutation testing ------------------------------------------
 
 def test_exactly_three_usernames_is_credential_stuffing():
