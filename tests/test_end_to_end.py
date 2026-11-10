@@ -94,3 +94,26 @@ def test_sample_log_shipped_with_repo(db):
     assert types == {"BRUTE_FORCE", "CREDENTIAL_STUFFING", "POSSIBLE_COMPROMISE"}
     # alice's slow mistypes + key login must NOT be an alert
     assert "10.0.0.23" not in {a["ip_address"] for a in database.get_all_alerts()}
+
+
+def test_main_runs_the_whole_pipeline(db, monkeypatch):
+    import sys
+    import main
+    log = db / "auth.log"
+    log.write_text(ATTACK_LOG)
+    monkeypatch.chdir(db)                        # main.setup() creates data/, database/, reports/ here
+    monkeypatch.setattr(sys, "argv", ["main.py", str(log)])
+    main.main()
+    assert "POSSIBLE_COMPROMISE" in open(config.REPORT_PATH).read()
+    assert "45.33.32.156" in open(config.DASHBOARD_PATH, encoding="utf-8").read()
+
+
+def test_main_stops_on_a_missing_log(db, monkeypatch, capsys):
+    import sys
+    import main
+    monkeypatch.chdir(db)
+    monkeypatch.setattr(sys, "argv", ["main.py", str(db / "missing.log")])
+    main.main()
+    assert "Could not parse log file" in capsys.readouterr().out
+    assert not os.path.exists(config.REPORT_PATH)
+    assert not os.path.exists(config.DASHBOARD_PATH)

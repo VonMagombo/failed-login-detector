@@ -159,8 +159,9 @@ Timestamps are stored as `YYYY-MM-DD HH:MM:SS` so they sort correctly:
 - ISO 8601 timestamps with an offset are converted to UTC, so the repeated hour at the end
   of daylight saving time, or hosts in different zones, can't reorder events.
 - Syslog timestamps have no year and no zone. They stay in server local time, with the
-  current year assumed, or the previous year if the date would be in the future (a December
-  log read in January) or doesn't exist this year (`Feb 29`).
+  current year assumed, or the previous year if the date would be more than a day in the
+  future (a December log read in January) or doesn't exist this year (`Feb 29`). The one-day
+  allowance covers clock skew and a log written in a zone ahead of the reader's.
 
 ## Known limitations
 

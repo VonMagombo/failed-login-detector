@@ -332,3 +332,31 @@ def test_generate_dashboard_writes_the_file(db):
     html = open(path, encoding="utf-8").read()
     assert embedded_data(html)["summary"]["alerts"] == 3
     assert database.get_all_alerts()   # dashboard is read-only: the db is untouched
+
+
+# --- Gaps found by mutation testing ------------------------------------------
+
+def test_events_capped_keep_both_ends_of_the_alert_window(db, monkeypatch):
+    lines = [make_line(f"Apr 25 09:00:0{i}", "Failed password for root from 6.6.6.6 port 22 ssh2") for i in range(5)]
+    lines += [make_line(f"Apr 25 1{h}:00:00", "Failed password for root from 6.6.6.6 port 22 ssh2") for h in (2, 3)]
+    run(db, "\n".join(lines) + "\n")
+    monkeypatch.setattr(dashboard, "MAX_EVENTS", 5)
+    events = dashboard.collect_dashboard_data()["events"]
+    assert [e["time"] for e in events] == [f"2026-04-25 09:00:0{i}" for i in range(5)]
+
+
+def test_top_usernames_ties_are_alphabetical():
+    rows = [{"username": u, "status": "FAILED", "invalid_user": 0, "ip_address": "1.1.1.1"}
+            for u in ("bob", "alice")]
+    assert [u["username"] for u in dashboard.build_usernames(rows)] == ["alice", "bob"]
+
+
+def test_logged_spellings_trust_the_last_source_in_the_line():
+    # The username "x from 6.6.6.6 port 22" is attacker text; sshd's own source comes last
+    raw = "Apr 25 10:00:00 server sshd[1]: Failed password for x from 6.6.6.6 port 22 from 7.7.7.7 port 22 ssh2"
+    assert dashboard.logged_spellings([{"ip_address": "7.7.7.7", "raw_line": raw}]) == {"7.7.7.7": ["7.7.7.7"]}
+
+
+def test_block_command_for_a_hostname_is_a_comment():
+    from src.reporter import block_command
+    assert block_command("attacker.example") == "# attacker.example is a hostname, resolve it and block the IP"

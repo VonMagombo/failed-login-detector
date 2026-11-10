@@ -215,3 +215,23 @@ def test_forged_syslog_tag_is_accepted_known_limitation():
     # Critic #1: `logger -t 'sshd[999]' ...` is indistinguishable from sshd in a
     # flat text log. This pins the documented limitation so nobody claims otherwise.
     assert parse("Failed password for root from 6.6.6.6 port 22 ssh2", pid=999) is not None
+
+
+# --- Gaps found by mutation testing ------------------------------------------
+
+@pytest.mark.parametrize("ts, expected", [            # REFERENCE = 2026-10-27 12:00:00
+    ("Oct 28 03:00:00", "2026-10-28 03:00:00"),       # hours ahead (clock skew, zones): this year
+    ("Oct 28 12:00:00", "2026-10-28 12:00:00"),       # exactly one day ahead: still this year
+    ("Oct 28 12:00:01", "2025-10-28 12:00:01"),       # more than a day ahead: last year
+])
+def test_syslog_year_allows_one_day_of_clock_skew(ts, expected):
+    assert parse_timestamp(ts, reference=REFERENCE) == expected
+
+
+@pytest.mark.parametrize("iso, utc", [
+    ("2026-04-25T10:23:01+05:30", "2026-04-25 04:53:01"),   # India
+    ("2026-04-25T10:23:01-0930", "2026-04-25 19:53:01"),    # Marquesas, no colon
+    ("2026-04-25T00:10:00+05:45", "2026-04-24 18:25:00"),   # Nepal, crosses midnight
+])
+def test_iso_half_hour_offsets(iso, utc):
+    assert parse_timestamp(iso_ts=iso) == utc
