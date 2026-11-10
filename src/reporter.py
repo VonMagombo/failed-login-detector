@@ -5,6 +5,7 @@ import shlex
 import config
 import src.database as database
 from datetime import datetime
+from src.safe_files import write_private
 from src.safe_text import terminal_safe
 
 
@@ -170,7 +171,6 @@ def generate_report():
     print(report_text)
 
     # Save to file
-    with open(config.REPORT_PATH, 'w') as f:
-        f.write(report_text)
+    write_private(config.REPORT_PATH, report_text)
 
     print(f"\n[REPORT] Saved to: {config.REPORT_PATH}")

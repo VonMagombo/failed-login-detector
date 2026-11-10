@@ -200,6 +200,10 @@ def parse_log_file(log_path=None, reference=None):
     except FileNotFoundError:
         print(f"[ERROR] Log file not found: {log_path}")
         return None
+    except PermissionError:
+        print(f"[ERROR] Permission denied reading {log_path}. "
+              f"System logs need root: sudo python3 main.py {log_path}")
+        return None
 
     # One connection and one transaction for the whole file instead of one per line
     attempts = database.insert_logs(events)

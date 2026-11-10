@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 
 import config
 import src.database as database
+from src.safe_files import write_private
 from src.reporter import block_command, kill_command, unique_ips
 
 SCHEMA_VERSION = 1
@@ -350,7 +351,6 @@ def render_dashboard(data, template=None):
 def generate_dashboard(parse_results=None, log_path=None):
     """Writes config.DASHBOARD_PATH. Returns the path."""
     html = render_dashboard(collect_dashboard_data(parse_results, log_path))
-    with open(config.DASHBOARD_PATH, "w", encoding="utf-8") as f:
-        f.write(html)
+    write_private(config.DASHBOARD_PATH, html)
     print(f"[DASHBOARD] Saved to: {config.DASHBOARD_PATH}")
     return config.DASHBOARD_PATH

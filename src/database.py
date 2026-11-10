@@ -1,6 +1,9 @@
 # src/database.py
+import os
 import sqlite3
+
 import config
+from src.safe_files import check_directory, hand_back
 
 def get_connection():
     """
@@ -19,16 +22,17 @@ def reset_database():
     """
     Drops and recreates all tables, so every run starts fresh.
 
-    Dropping (instead of DELETE FROM) also means a database file created by
-    an older version of this tool, with an older schema, can't break the run.
+    The file itself is removed and created again: an old schema can't break
+    the run, the new file gets this run's private mode and owner, and a
+    symlink planted at the path is removed rather than written through.
     """
-    conn = get_connection()
-    cursor = conn.cursor()
-    for table in ("logs", "alerts", "ip_summary"):
-        cursor.execute(f"DROP TABLE IF EXISTS {table}")  # fixed names, not user input
-    conn.commit()
-    conn.close()
+    path = config.DATABASE_PATH
+    check_directory(path)
+    for leftover in (path, path + "-journal"):
+        if os.path.lexists(leftover):
+            os.remove(leftover)             # a symlink is unlinked, never followed
     create_tables()
+    hand_back(path)
 
 
 def create_tables():
