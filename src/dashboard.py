@@ -40,20 +40,36 @@ TOP_USERNAMES = 15
 SCRIPT_PATTERN = re.compile(r'<script(?![^>]*type="application/json")[^>]*>(.*?)</script>', re.S)
 
 
+def bucket_count(first, last, minutes):
+    """How many bars first..last needs at this width, after aligning both ends."""
+    return (floor_time(last, minutes) - floor_time(first, minutes)) // timedelta(minutes=minutes) + 1
+
+
 def choose_bucket_minutes(first, last):
-    """Smallest bar width (minutes) that fits first..last into MAX_BUCKETS bars."""
-    span = (last - first).total_seconds() / 60
+    """
+    Smallest bar width (minutes) that fits first..last into MAX_BUCKETS bars.
+    Counted after alignment, so an unaligned first timestamp can't add a 97th
+    bar. Past a week, the width keeps doubling: a log spanning years (or one
+    bad timestamp in 0001) still gets at most MAX_BUCKETS bars.
+    """
     for minutes in BUCKET_MINUTES:
-        if span / minutes < MAX_BUCKETS:
+        if bucket_count(first, last, minutes) <= MAX_BUCKETS:
             return minutes
-    return BUCKET_MINUTES[-1]
+    minutes = BUCKET_MINUTES[-1]
+    while bucket_count(first, last, minutes) > MAX_BUCKETS:
+        minutes *= 2
+    return minutes
+
+
+# A Monday at midnight: day and week bars start where people expect them.
+# (Any width that divides a day aligns the same from either epoch.)
+BUCKET_EPOCH = datetime(1970, 1, 5)
 
 
 def floor_time(dt, minutes):
-    """Rounds dt down to a multiple of `minutes` counted from midnight 1970-01-01."""
-    epoch = datetime(1970, 1, 1)
-    elapsed = int((dt - epoch).total_seconds() // 60)
-    return epoch + timedelta(minutes=elapsed - elapsed % minutes)
+    """Rounds dt down to a multiple of `minutes` counted from BUCKET_EPOCH."""
+    elapsed = int((dt - BUCKET_EPOCH).total_seconds() // 60)
+    return BUCKET_EPOCH + timedelta(minutes=elapsed - elapsed % minutes)
 
 
 # sshd ends every auth line with "from <source> port <n>"; the parser trusts
@@ -178,6 +194,7 @@ def select_events(logs, alerts, login_ids):
         ranked = sorted(reversed(logs), key=tier)
         chosen = sorted(ranked[:MAX_EVENTS], key=lambda r: (r['timestamp'], r['id']))
     return [{
+        "id":      r['id'],          # matches alert login_id
         "time":    r['timestamp'],
         "ip":      r['ip_address'],
         "user":    r['username'],
@@ -203,24 +220,19 @@ def collect_dashboard_data(parse_results=None, log_path=None, generated_at=None)
         if a['alert_type'] not in types:
             types.append(a['alert_type'])
 
-    # A compromise alert ends at the successful login (analyzer sets last_seen
-    # to it). Look that login up, so the page can name the account without
-    # parsing the details sentence. First match in file order, like the analyzer.
-    logins = {}
-    for r in logs:
-        if r['status'] == 'SUCCESS':
-            logins.setdefault((r['ip_address'], r['timestamp']), r)
-    login_ids = {logins[(a['ip_address'], a['last_seen'])]['id'] for a in alerts
-                 if a['alert_type'] == 'POSSIBLE_COMPROMISE' and (a['ip_address'], a['last_seen']) in logins}
+    # The analyzer records the exact login behind each compromise alert.
+    login_ids = {a['login_id'] for a in alerts if a['login_id'] is not None}
 
     failed    = sum(1 for r in logs if r['status'] == 'FAILED')
     events    = select_events(logs, alerts, login_ids)
-    spellings = logged_spellings(logs)
+    embedded  = Counter(e['ip'] for e in events)
+    # A grep only where the page holds part of an IP's attempts: one per IP
+    # made a 130,000-IP page 40 MB. Absolute, so it works from any directory.
+    partial   = {r['ip_address'] for r in ip_summary if embedded[r['ip_address']] < r['total_attempts']}
+    spellings = logged_spellings(r for r in logs if r['ip_address'] in partial)
+    log_abs   = os.path.abspath(log_path) if log_path else None
 
     def alert_entry(a):
-        login = None
-        if a['alert_type'] == 'POSSIBLE_COMPROMISE':
-            login = logins.get((a['ip_address'], a['last_seen']))
         return {
             "severity":       a['severity'],
             "type":           a['alert_type'],
@@ -231,9 +243,10 @@ def collect_dashboard_data(parse_results=None, log_path=None, generated_at=None)
             "last_seen":      a['last_seen'],
             "details":        a['details'],
             "block_command":  block_command(a['ip_address']),
-            # the account that logged in and how; None unless POSSIBLE_COMPROMISE
-            "account":        login['username'] if login else None,
-            "account_method": login['auth_method'] if login else None,
+            # the login behind a POSSIBLE_COMPROMISE; None for other alerts
+            "account":        a['account'],
+            "account_method": a['account_method'],
+            "login_id":       a['login_id'],
         }
 
     return {
@@ -275,7 +288,7 @@ def collect_dashboard_data(parse_results=None, log_path=None, generated_at=None)
             "flagged":        bool(r['is_flagged']),
             "alert_types":    alert_types.get(r['ip_address'], []),
             "block_command":  block_command(r['ip_address']) if r['is_flagged'] else None,
-            "grep_command":   grep_command(spellings.get(r['ip_address']), log_path),
+            "grep_command":   grep_command(spellings.get(r['ip_address']), log_abs),
         } for r in ip_summary],
         "block_commands":   [block_command(ip) for ip in unique_ips(alerts)],
         "timeline":         build_timeline(logs),

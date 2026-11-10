@@ -67,6 +67,9 @@ def create_tables():
             first_seen      TEXT,
             last_seen       TEXT,
             details         TEXT,
+            account         TEXT,     -- POSSIBLE_COMPROMISE: the account that logged in
+            account_method  TEXT,     --   and how (password, publickey, ...)
+            login_id        INTEGER,  --   and its row in logs
             created_at      TEXT DEFAULT CURRENT_TIMESTAMP
         )
     ''')
@@ -155,7 +158,8 @@ def flag_ip(ip_address):
 
 
 def insert_alert(ip_address, alert_type, severity, failed_count,
-                 usernames_tried, first_seen, last_seen, details=None):
+                 usernames_tried, first_seen, last_seen, details=None,
+                 account=None, account_method=None, login_id=None):
     """Saves a generated alert to the database."""
     conn = get_connection()
     cursor = conn.cursor()
@@ -163,10 +167,12 @@ def insert_alert(ip_address, alert_type, severity, failed_count,
     cursor.execute('''
         INSERT INTO alerts
         (ip_address, alert_type, severity, failed_count,
-         usernames_tried, first_seen, last_seen, details)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         usernames_tried, first_seen, last_seen, details,
+         account, account_method, login_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ''', (ip_address, alert_type, severity, failed_count,
-          usernames_tried, first_seen, last_seen, details))
+          usernames_tried, first_seen, last_seen, details,
+          account, account_method, login_id))
 
     conn.commit()
     conn.close()

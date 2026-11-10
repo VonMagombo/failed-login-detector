@@ -228,6 +228,28 @@ def test_syslog_year_allows_one_day_of_clock_skew(ts, expected):
     assert parse_timestamp(ts, reference=REFERENCE) == expected
 
 
+@pytest.mark.parametrize("claimed, counted, capped", [
+    ("1000", 1000, False),
+    ("1001", 1000, True),
+    ("999999999", 1000, True),
+    ("9" * 5000, 1000, True),    # int() of this raises ValueError on Python 3.11+
+])
+def test_forged_repeat_counts_are_capped(claimed, counted, capped):
+    # `logger -t 'sshd[1]' 'message repeated 999999999 times: [...]'` is one line
+    # any local user can write; uncapped it became a billion rows.
+    e = parse(f"message repeated {claimed} times: [ Failed password for root from 6.6.6.6 port 22 ssh2]")
+    assert (e["count"], e["count_capped"]) == (counted, capped)
+
+
+def test_capped_repeat_lines_are_reported(db, capsys):
+    from src.parser import parse_log_file
+    log = db / "auth.log"
+    log.write_text(make_line("Apr 25 10:00:00",
+                             "message repeated 999999999 times: [ Failed password for root from 6.6.6.6 port 22 ssh2]") + "\n")
+    assert parse_log_file(str(log), REFERENCE)["attempts"] == 1000
+    assert "1 'message repeated N times' line(s) claimed more than 1000" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("iso, utc", [
     ("2026-04-25T10:23:01+05:30", "2026-04-25 04:53:01"),   # India
     ("2026-04-25T10:23:01-0930", "2026-04-25 19:53:01"),    # Marquesas, no colon

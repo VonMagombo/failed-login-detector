@@ -8,6 +8,12 @@ TIME_WINDOW_MINUTES = 10        # within this many minutes
 UNIQUE_USERNAMES_THRESHOLD = 3  # alert if IP tries this many different usernames
 COMPROMISE_LOOKBACK_DAYS = 7    # a success this long after a burst is a possible compromise
 
+# --- Input limits ---
+# rsyslog's "message repeated N times" line stands for N attempts, and each one
+# becomes a row. Any local user can forge that line with `logger`, so N is capped:
+# without a cap, one 120-byte line claiming a billion repeats exhausts memory.
+MAX_REPEAT_COUNT = 1000
+
 # --- File Paths ---
 LOG_FILE_PATH = "data/auth.log"
 DATABASE_PATH = "database/security.db"

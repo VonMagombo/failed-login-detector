@@ -45,7 +45,7 @@ def embedded_data(html):
     (8 * 60, 15),
     (24 * 60, 30),
     (40 * 24 * 60, 720),
-    (10 * 365 * 24 * 60, 10080),   # longer than anything fits: widest bar
+    (10 * 365 * 24 * 60, 80640),   # past a week the width doubles until it fits: 8 weeks
 ])
 def test_choose_bucket_minutes(span_minutes, expected):
     first = datetime(2026, 4, 25, 0, 0, 0)
@@ -123,14 +123,14 @@ def test_data_matches_pipeline(db):
     ips = {r["ip"]: r for r in data["ips"]}
     assert ips["45.33.32.156"]["alert_types"] == ["POSSIBLE_COMPROMISE", "CREDENTIAL_STUFFING"]
     assert ips["10.0.0.5"]["flagged"] is False and ips["10.0.0.5"]["block_command"] is None
-    assert ips["2001:db8::bad"]["grep_command"] == (
-        f"grep -E -- ' from (2001:db8::bad) port [0-9]+( ssh[0-9])?(\\]|:.*)?[[:space:]]*$' {log_path}")
+    # every attempt is on the page, so no IP needs the grep fallback
+    assert {ip: r["grep_command"] for ip, r in ips.items()} == dict.fromkeys(ips)
 
     # every attempt is in the event list and the chart
     assert len(data["events"]) == data["events_total"] == 12
     assert data["events_truncated"] is False
     assert sum(b["failed"] + b["success"] for b in data["timeline"]["buckets"]) == 12
-    assert data["events"][0] == {"time": "2026-04-25 10:30:00", "ip": "45.33.32.156", "user": "support",
+    assert data["events"][0] == {"id": 1, "time": "2026-04-25 10:30:00", "ip": "45.33.32.156", "user": "support",
                                  "status": "FAILED", "method": "password", "invalid": True, "port": 40000}
 
     top = {u["username"]: u for u in data["usernames"]}
@@ -173,6 +173,35 @@ def test_events_capped_keep_the_compromise_login(db, monkeypatch):
     assert events[5]["status"] == "SUCCESS" and events[5]["user"] == "deploy"
     # then the flood's own brute-force window (10:00-10:10), newest first
     assert [e["time"] for e in events[6:]] == ["2026-04-25 10:09:00", "2026-04-25 10:10:00"]
+
+
+def test_events_capped_keep_every_compromise_login(db, monkeypatch):
+    # Tier 0. One login is always the newest row in its own window, so this
+    # only shows with two: B's newer, bigger burst must not crowd out A's login.
+    lines = [make_line(f"Apr 25 09:00:0{i}", "Failed password for root from 1.1.1.1 port 22 ssh2") for i in range(5)]
+    lines.append(make_line("Apr 25 09:00:30", "Accepted password for alice from 1.1.1.1 port 22 ssh2"))
+    lines += [make_line(f"Apr 25 10:00:{i:02d}", "Failed password for root from 2.2.2.2 port 22 ssh2") for i in range(20)]
+    lines.append(make_line("Apr 25 10:01:00", "Accepted password for bob from 2.2.2.2 port 22 ssh2"))
+    run(db, "\n".join(lines) + "\n")
+    monkeypatch.setattr(dashboard, "MAX_EVENTS", 8)
+
+    logins = [(e["ip"], e["user"]) for e in dashboard.collect_dashboard_data()["events"] if e["status"] == "SUCCESS"]
+    assert logins == [("1.1.1.1", "alice"), ("2.2.2.2", "bob")]
+
+
+def test_compromise_names_the_login_after_the_burst_not_an_earlier_one(db):
+    # Same second: a key login, the burst, then the password login that got in.
+    # Matching by (ip, time) picked alice; report.txt said root.
+    lines = [make_line("Apr 25 10:00:00", "Accepted publickey for alice from 6.6.6.6 port 22 ssh2: ED25519 SHA256:x")]
+    lines += [make_line("Apr 25 10:00:00", "Failed password for root from 6.6.6.6 port 22 ssh2") for _ in range(5)]
+    lines.append(make_line("Apr 25 10:00:00", "Accepted password for root from 6.6.6.6 port 22 ssh2"))
+    run(db, "\n".join(lines) + "\n")
+
+    data = dashboard.collect_dashboard_data()
+    comp = [a for a in data["alerts"] if a["type"] == "POSSIBLE_COMPROMISE"][0]
+    assert (comp["account"], comp["account_method"]) == ("root", "password")
+    login = [e for e in data["events"] if e["id"] == comp["login_id"]][0]
+    assert (login["user"], login["method"]) == ("root", "password")
 
 
 def test_events_capped_keep_the_attacker(db, monkeypatch):
@@ -291,11 +320,11 @@ def test_grep_command_finds_exactly_this_sources_lines(db):
     log.write_text("\n".join(lines) + "\n")
     parse_log_file(log_path, REFERENCE)
     run_all_detections()
-    ips = {r["ip"]: r for r in dashboard.collect_dashboard_data(None, log_path)["ips"]}
+    spellings = dashboard.logged_spellings(database.get_all_logs())
 
     def grep(ip):
-        out = subprocess.run(ips[ip]["grep_command"], shell=True, capture_output=True, text=True).stdout
-        return out.splitlines()
+        cmd = dashboard.grep_command(spellings[ip], log_path)
+        return subprocess.run(cmd, shell=True, capture_output=True, text=True).stdout.splitlines()
 
     assert grep("6.6.6.6") == lines[:3]          # both spellings, repeat line, publickey suffix
     assert grep("7.7.7.7") == [lines[3]]

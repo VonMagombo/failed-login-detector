@@ -118,9 +118,15 @@ def parse_log_line(line, reference=None):
 
     message = match.group("message")
     count = 1
+    capped = False
     repeated = REPEATED_PATTERN.match(message)
     if repeated:
-        count = int(repeated.group("count"))
+        # Capped (see config.MAX_REPEAT_COUNT). Length is checked first: int() of
+        # a 5,000-digit string raises ValueError on Python 3.11+.
+        digits = repeated.group("count")
+        claimed = int(digits) if len(digits) <= 9 else None
+        count = min(claimed, config.MAX_REPEAT_COUNT) if claimed is not None else config.MAX_REPEAT_COUNT
+        capped = claimed is None or claimed > config.MAX_REPEAT_COUNT
         message = repeated.group("inner")
 
     event = EVENT_PATTERN.match(message)
@@ -141,6 +147,7 @@ def parse_log_line(line, reference=None):
         "invalid_user": event.group("invalid") is not None,
         "port":         int(event.group("port")),
         "count":        count,
+        "count_capped": capped,
         "raw_line":     line.strip(),
     }
 
@@ -202,6 +209,11 @@ def parse_log_file(log_path=None, reference=None):
     print(f"[PARSER] Parsed:        {parsed_lines}")
     print(f"[PARSER] Skipped:       {skipped_lines}")
     print(f"[PARSER] Attempts:      {attempts}")
+    capped = sum(1 for e in events if e['count_capped'])
+    if capped:
+        print(f"[WARNING] {capped} 'message repeated N times' line(s) claimed more than "
+              f"{config.MAX_REPEAT_COUNT} repeats and were counted as {config.MAX_REPEAT_COUNT}. "
+              "Real rsyslog repeats are small; this usually means forged lines.")
 
     return {
         "total":    total_lines,
