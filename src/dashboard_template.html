@@ -1191,7 +1191,7 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
         hit.setAttribute("tabindex", "0");
         hit.setAttribute("role", "button");
         hit.setAttribute("aria-label", visible("Show attempts from " + it.g.ip + " in the event log (" + sev(it.g.worst.severity).short + " alert)"));
-        const pick = () => applyLogFilter({ ip: it.g.ip, user: null }, true);
+        const pick = () => applyLogFilter({ ip: it.g.ip, user: null, status: "ALL", text: "" }, true);
         hit.addEventListener("click", pick);
         hit.addEventListener("keydown", (ev) => {
           if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pick(); }
@@ -1410,7 +1410,8 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
 
   function renderIps() {
     const body = $("ips-body");
-    $("ips-count").textContent = IPS.length ? num(IPS.length) : "";
+    $("ips-count").textContent = !IPS.length ? "" : DATA.ips_truncated
+      ? num(IPS.length) + " of " + num(DATA.ips_total) : num(IPS.length);
     if (!IPS.length) {
       body.replaceChildren(empty("No source IPs", "No login attempts were recorded."));
       return;
@@ -1480,6 +1481,10 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
       el("tbody", null, [frag]),
     ]);
     const foot = el("div", { class: "table-foot" });
+    if (DATA.ips_truncated) {
+      foot.append(el("span", { class: "trunc", text: "This page lists the " + num(IPS.length) + " IPs with the most failures, every flagged IP included, out of " +
+        num(DATA.ips_total) + ". Counts above cover all of them." }));
+    }
     if (rows.length > ipState.limit) {
       foot.append(el("span", { text: "Showing " + num(ipState.limit) + " of " + num(rows.length) }));
       const more = el("button", { type: "button", class: "btn", text: "Show " + num(Math.min(IP_PAGE, rows.length - ipState.limit)) + " more" });
@@ -1656,8 +1661,11 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
   document.addEventListener("click", (ev) => {
     const target = ev.target instanceof Element ? ev.target.closest("[data-filter-ip], [data-filter-user]") : null;
     if (!target) return;
-    if (target.hasAttribute("data-filter-ip")) applyLogFilter({ ip: target.getAttribute("data-filter-ip"), user: null }, true);
-    else applyLogFilter({ user: target.getAttribute("data-filter-user"), ip: null }, true);
+    // "Show attempts from X" means all of them: a status or text filter left
+    // over from an earlier click would hide most of what the button promised.
+    const fresh = { status: "ALL", text: "" };
+    if (target.hasAttribute("data-filter-ip")) applyLogFilter({ ...fresh, ip: target.getAttribute("data-filter-ip"), user: null }, true);
+    else applyLogFilter({ ...fresh, user: target.getAttribute("data-filter-user"), ip: null }, true);
   });
 
   function renderFooter() {

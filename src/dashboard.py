@@ -34,6 +34,10 @@ MAX_BUCKETS = 96
 # A real auth.log can hold millions of attempts; the page embeds at most this
 # many. Attempts from alerted IPs go in first, then the most recent of the rest.
 MAX_EVENTS = 5000
+
+# Same for the IP table: 130,000 one-attempt scanners made a 43 MB page. Flagged
+# IPs always go in, then the most failures. Summary counts still cover all of them.
+MAX_IPS = 2000
 TOP_USERNAMES = 15
 
 # Inline <script> blocks that the browser executes. The JSON data block has
@@ -227,9 +231,11 @@ def collect_dashboard_data(parse_results=None, log_path=None, generated_at=None)
     failed    = sum(1 for r in logs if r['status'] == 'FAILED')
     events    = select_events(logs, alerts, login_ids)
     embedded  = Counter(e['ip'] for e in events)
-    # A grep only where the page holds part of an IP's attempts: one per IP
-    # made a 130,000-IP page 40 MB. Absolute, so it works from any directory.
-    partial   = {r['ip_address'] for r in ip_summary if embedded[r['ip_address']] < r['total_attempts']}
+    # ip_summary is already ordered by failures; a stable sort puts flagged IPs first
+    ip_rows   = sorted(ip_summary, key=lambda r: not r['is_flagged'])[:MAX_IPS]
+    # A grep only where the page holds part of an IP's attempts. Absolute, so it
+    # works from any directory.
+    partial   = {r['ip_address'] for r in ip_rows if embedded[r['ip_address']] < r['total_attempts']}
     spellings = logged_spellings(r for r in logs if r['ip_address'] in partial)
     log_abs   = os.path.abspath(log_path) if log_path else None
 
@@ -291,7 +297,9 @@ def collect_dashboard_data(parse_results=None, log_path=None, generated_at=None)
             "alert_types":    alert_types.get(r['ip_address'], []),
             "block_command":  block_command(r['ip_address']) if r['is_flagged'] else None,
             "grep_command":   grep_command(spellings.get(r['ip_address']), log_abs),
-        } for r in ip_summary],
+        } for r in ip_rows],
+        "ips_total":        len(ip_summary),
+        "ips_truncated":    len(ip_rows) < len(ip_summary),
         "block_commands":   [block_command(ip) for ip in unique_ips(alerts)],
         "timeline":         build_timeline(logs),
         "usernames":        build_usernames(logs),

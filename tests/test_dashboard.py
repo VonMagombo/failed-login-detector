@@ -204,6 +204,20 @@ def test_compromise_names_the_login_after_the_burst_not_an_earlier_one(db):
     assert (login["user"], login["method"]) == ("root", "password")
 
 
+def test_ip_list_capped_keeps_flagged_ips_first(db, monkeypatch):
+    # 130,000 one-attempt scanners made a 43 MB page; the cap keeps the attacker
+    lines = [make_line(f"Apr 25 09:00:0{i}", "Failed password for root from 6.6.6.6 port 22 ssh2") for i in range(5)]
+    lines += [make_line("Apr 25 10:00:00", f"Failed password for x from 10.0.0.{n} port 22 ssh2") for n in range(1, 4)]
+    lines += [make_line("Apr 25 10:00:01", "Failed password for x from 10.0.0.9 port 22 ssh2")] * 3
+    run(db, "\n".join(lines) + "\n")
+    monkeypatch.setattr(dashboard, "MAX_IPS", 2)
+
+    data = dashboard.collect_dashboard_data()
+    assert [r["ip"] for r in data["ips"]] == ["6.6.6.6", "10.0.0.9"]   # flagged, then most failures
+    assert (data["ips_total"], data["ips_truncated"]) == (5, True)
+    assert data["summary"]["ips"] == 5
+
+
 def test_events_capped_keep_the_attacker(db, monkeypatch):
     # 10 noisy-but-harmless failures AFTER a 5-failure brute force; room for 7 events
     lines = [make_line(f"Apr 25 09:00:0{i}", "Failed password for root from 6.6.6.6 port 22 ssh2") for i in range(5)]
