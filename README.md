@@ -51,6 +51,13 @@ auth.log → parser.py → SQLite DB → analyzer.py → reporter.py  → report
 | Output | `src/dashboard.py` + `src/dashboard_template.html` | HTML dashboard |
 | Config | `config.py` | Detection thresholds and file paths |
 
+Design decisions and their trade-offs are recorded in [`docs/decisions/`](docs/decisions/):
+
+- [ADR-001](docs/decisions/ADR-001-static-offline-dashboard.md): the dashboard is one static, offline HTML file
+- [ADR-002](docs/decisions/ADR-002-log-text-is-hostile.md): every string from the log is treated as hostile at every output
+- [ADR-003](docs/decisions/ADR-003-event-cap-evidence-first.md): the event log is capped at 5,000 attempts, evidence first
+- [ADR-004](docs/decisions/ADR-004-usernames-tried-as-json.md): alert usernames are stored as JSON
+
 ## Tech Stack
 
 - Python 3.10+ (standard library only)
@@ -174,7 +181,8 @@ Timestamps are stored as `YYYY-MM-DD HH:MM:SS` so they sort correctly:
 failed-login-detector/
 ├── data/auth.log            sample log covering every alert type
 ├── database/                security.db is generated here
-├── reports/                 report.txt is generated here
+├── reports/                 report.txt and dashboard.html are generated here
+├── docs/decisions/          architecture decision records (ADRs)
 ├── src/
 │   ├── parser.py
 │   ├── database.py
