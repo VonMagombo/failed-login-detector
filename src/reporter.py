@@ -4,6 +4,7 @@ import json
 import config
 import src.database as database
 from datetime import datetime
+from src.safe_text import terminal_safe
 
 
 def get_severity_symbol(severity):
@@ -142,7 +143,9 @@ def generate_report():
     lines.append("=" * 60)
 
     # Print to terminal
-    report_text = "\n".join(lines)
+    # Escaped once, on the final text, so no field can slip past: the analyst
+    # reviews the same commands on screen that the file contains.
+    report_text = terminal_safe("\n".join(lines))
     print(report_text)
 
     # Save to file

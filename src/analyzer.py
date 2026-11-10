@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 
 import config
 import src.database as database
+from src.safe_text import terminal_safe
 
 
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -171,7 +172,7 @@ def run_all_detections():
         database.flag_ip(alert['ip_address'])
 
         print(f"  [ALERT] {alert['severity']} - {alert['alert_type']}")
-        print(f"          IP: {alert['ip_address']}")
+        print(f"          IP: {terminal_safe(alert['ip_address'])}")   # may be a hostname
         print(f"          Failed attempts: {alert['failed_count']}")
         print(f"          Usernames tried: {len(alert['usernames_tried'])}")
 
