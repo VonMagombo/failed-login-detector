@@ -1,6 +1,7 @@
 # src/reporter.py
 import ipaddress
 import json
+import shlex
 import config
 import src.database as database
 from datetime import datetime
@@ -40,14 +41,32 @@ def unique_ips(alerts):
 def block_command(source):
     """
     The firewall rule for one source: iptables for IPv4, ip6tables for IPv6.
-    A hostname (sshd UseDNS) can't be blocked reliably, so say that instead.
+
+    -I (insert at the top), not -A: an appended DROP lands after the host's
+    existing "ACCEPT port 22" or ufw rules and never matches.
+
+    A hostname (sshd UseDNS) comes from a PTR record the attacker controls, so
+    resolving it can return anyone's address. Instead of a rule, emit a note
+    as `: '...'`, a no-op in every shell. A `# ...` comment is not: zsh runs
+    pasted text with interactive_comments off, and the hostname is attacker text.
     """
     try:
         version = ipaddress.ip_address(source).version
     except ValueError:
-        return f"# {source} is a hostname, resolve it and block the IP"
+        note = (f"{source} is a hostname from sshd UseDNS; its DNS is attacker-controlled, so don't "
+                "resolve it. Take the IP from sshd's 'Connection from' lines (LogLevel VERBOSE).")
+        return f": {shlex.quote(note)}"
     tool = "iptables" if version == 4 else "ip6tables"
-    return f"{tool} -A INPUT -s {source} -j DROP"
+    return f"{tool} -I INPUT -s {source} -j DROP"
+
+
+def kill_command(source):
+    """Ends the live SSH sessions from an IP (the block only stops new ones). None for hostnames."""
+    try:
+        ipaddress.ip_address(source)
+    except ValueError:
+        return None
+    return f"ss -K dst {source}"
 
 
 def generate_report():
@@ -132,6 +151,8 @@ def generate_report():
             lines.append("    reset the passwords, and check the accounts for persistence:")
             for a in compromised:
                 lines.append(f"      {a['ip_address']}: {a['details']}")
+                if kill_command(a['ip_address']):
+                    lines.append(f"      {kill_command(a['ip_address'])}")
         lines.append("  - Enable account lockout after 5 failed attempts")
         lines.append("  - Consider deploying fail2ban on SSH service")
         lines.append("  - Disable password auth (PasswordAuthentication no) and use keys")

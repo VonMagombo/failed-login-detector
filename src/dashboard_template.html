@@ -332,6 +332,7 @@ code, .mono, .ip-link, .user-cell, .fchip { unicode-bidi: isolate; }
 .chart .lane-seg { fill: var(--sev); }
 .chart .lane-label { fill: var(--text-2); font: 600 10.5px var(--mono); }
 .chart .lane-hit { fill: transparent; cursor: pointer; }
+.chart .lane-hit:focus-visible { outline: none; stroke: var(--focus, currentColor); stroke-width: 2; }
 .chart .hover-col { fill: var(--text); fill-opacity: .07; pointer-events: none; }
 .chart .overlay { fill: transparent; }
 .tip {
@@ -583,7 +584,6 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
 
   const SVG_NS = "http://www.w3.org/2000/svg";
   const PAGE = 200;            // event rows rendered per "show more"
-  const MAX_ROWS = 1000;       // rows drawn at once; past this, layout cost per click passes a frame budget
   const IP_PAGE = 100;         // IP rows rendered per "show more"
   const REDUCED_MOTION = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
@@ -676,8 +676,13 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
   function announce(text) {
     const live = $("live");
     live.textContent = "";
-    setTimeout(() => { live.textContent = text; }, 30);
+    setTimeout(() => { live.textContent = visible(text); }, 30);
   }
+
+  // reduce, not Math.max(...items): spreading passes every item as an
+  // argument, and V8 throws RangeError past about 125,000 of them.
+  const maxBy = (items, get) => items.reduce((m, x) => Math.max(m, get(x)), -Infinity);
+  const minBy = (items, get) => items.reduce((m, x) => Math.min(m, get(x)), Infinity);
 
   // --- formatting ----------------------------------------------------------
   const NF = new Intl.NumberFormat("en-US");
@@ -755,7 +760,7 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
   // attempts are embedded first, so it is there unless the cap was hit.
   const COMPROMISES = ALERTS.filter((a) => a.type === "POSSIBLE_COMPROMISE").map((a) => ({
     alert: a,
-    login: EVENTS.find((e) => e.ip === a.ip && e.status === "SUCCESS" && e.time === a.last_seen) || null,
+    login: EVENTS.find((e) => e.id === a.login_id) || null,
   }));
   const compromiseRows = new Set(COMPROMISES.filter((c) => c.login).map((c) => c.login));
   const compromisedUsers = new Set(COMPROMISES.filter((c) => c.alert.account != null).map((c) => c.alert.account));
@@ -823,9 +828,15 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
       // the event log explains any gap.
       const ipRow = IPS.find((r) => r.ip === a.ip);
       const n = ipRow ? ipRow.total : eventsPerIp.get(a.ip) || 0;
+      // The login can sit thousands of rows into this IP's attempts; this
+      // button goes straight to it (IP + Successful).
+      const toLogin = el("button", { type: "button", class: "btn", text: "Show the login" });
+      toLogin.addEventListener("click", () => applyLogFilter({ ip: a.ip, user: null, status: "SUCCESS", text: "" }, true));
       parts.push(el("div", { class: "hero-actions" }, [
         commandBlock(a.block_command, "Block command for " + a.ip),
+        a.kill_command ? commandBlock(a.kill_command, "End live sessions from " + a.ip) : null,
         el("button", { type: "button", class: "btn btn-primary", "data-filter-ip": a.ip, text: "Show " + plural(n, "attempt") + " from this IP" }),
+        toLogin,
       ]));
       if (COMPROMISES.length > 1) {
         const list = el("ul", { class: "comp-list" });
@@ -932,7 +943,7 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
     body.replaceChildren(
       el("p", { class: "note", text: "Every alerting IP, most severe first. Run as root on the host." }),
       commandBlock(cmds.join("\n"), "Block commands for all " + plural(cmds.length, "alerting IP"), "Copy all " + cmds.length),
-      el("p", { class: "note" }, ["Rules apply until reboot. Persist them with ", el("code", { text: "iptables-save" }), " or ", el("code", { text: "netfilter-persistent save" }), "."]),
+      el("p", { class: "note" }, ["Rules apply until reboot. Persist them with ", el("code", { text: "netfilter-persistent save" }), " (or ", el("code", { text: "iptables-save > /etc/iptables/rules.v4" }), " and ", el("code", { text: "ip6tables-save > /etc/iptables/rules.v6" }), ")."]),
     );
   }
 
@@ -1001,7 +1012,7 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
     const t0 = starts[0];
     const t1 = starts[starts.length - 1] + bucketMs;
     const totals = buckets.map((b) => b.failed + b.success);
-    const peak = totals.indexOf(Math.max(...totals));
+    const peak = totals.indexOf(maxBy(totals, (v) => v));
     const unit = bucketWord(bucketMin);
 
     $("activity-meta").textContent = plural(buckets.length, "bucket") + " of " + unit;
@@ -1021,8 +1032,8 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
     }
     const ipLanes = [...byIp.entries()].map(([ip, list]) => ({
       ip, list,
-      s: Math.min(...list.map((w) => w.s)),
-      e: Math.max(...list.map((w) => w.e)),
+      s: minBy(list, (w) => w.s),
+      e: maxBy(list, (w) => w.e),
       worst: worstOf(list.map((w) => w.a)),
     })).sort((p, q) => p.s - q.s);
 
@@ -1143,7 +1154,7 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
       const base = top + plotH;
       const H = base + M.b;
 
-      const maxTotal = Math.max(1, ...totals);
+      const maxTotal = Math.max(1, maxBy(totals, (v) => v));
       const step = Math.max(1, niceStep(maxTotal / (narrow ? 3 : 4)));
       const yMax = Math.ceil(maxTotal / step) * step;
       const Y = (v) => base - (v / yMax) * plotH;
@@ -1177,7 +1188,16 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
         hit.addEventListener("pointerenter", (ev) => { const r = host.getBoundingClientRect(); showLane(it.g, ev.clientX - r.left, ev.clientY - r.top); });
         hit.addEventListener("pointermove", (ev) => { const r = host.getBoundingClientRect(); place(ev.clientX - r.left, ev.clientY - r.top); });
         hit.addEventListener("pointerleave", hide);
-        hit.addEventListener("click", () => applyLogFilter({ ip: it.g.ip, user: null }, true));
+        hit.setAttribute("tabindex", "0");
+        hit.setAttribute("role", "button");
+        hit.setAttribute("aria-label", visible("Show attempts from " + it.g.ip + " in the event log (" + sev(it.g.worst.severity).short + " alert)"));
+        const pick = () => applyLogFilter({ ip: it.g.ip, user: null }, true);
+        hit.addEventListener("click", pick);
+        hit.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pick(); }
+        });
+        hit.addEventListener("focus", () => { const r = host.getBoundingClientRect(), b = hit.getBoundingClientRect(); showLane(it.g, b.right - r.left, b.top - r.top); });
+        hit.addEventListener("blur", hide);
         row.append(hit);
         gLanes.append(row);
       }
@@ -1346,7 +1366,7 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
       body.replaceChildren(empty("No targeted accounts", "No failed attempts were recorded."));
       return;
     }
-    const max = Math.max(...USERNAMES.map((u) => u.failed));
+    const max = maxBy(USERNAMES, (u) => u.failed);
     const list = el("ul", { class: "acct-list" });
     for (const u of USERNAMES) {
       const name = el("div", { class: "acct-name" }, [
@@ -1395,7 +1415,7 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
       body.replaceChildren(empty("No source IPs", "No login attempts were recorded."));
       return;
     }
-    const maxTotal = Math.max(...IPS.map((r) => r.total));
+    const maxTotal = maxBy(IPS, (r) => r.total);
     const headRow = el("tr");
     for (const col of IP_COLUMNS) {
       const th = el("th", { scope: "col", class: col.num ? "num" : null });
@@ -1597,24 +1617,22 @@ tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
       statusParts.push(el("span", { class: "trunc partial" }, [
         el("b", { text: "Partial: " }),
         "this page holds " + num(embedded) + " of " + num(ipRow.total) + " attempts from " + ipRow.ip + ".",
-        ipRow.grep_command ? " Every line sshd logged for it: " : " The rest are only in the source log.",
-        ipRow.grep_command ? el("code", { class: "mono", text: ipRow.grep_command }) : null,
+        ipRow.grep_command ? " Every line sshd logged for it:" : " The rest are only in the source log.",
+        ipRow.grep_command ? commandBlock(ipRow.grep_command, "Command printing every log line for " + ipRow.ip) : null,
       ]));
     } else if (DATA.events_truncated) {
       statusParts.push(el("span", { class: "trunc", text: "This page embeds " + num(EVENTS.length) + " of " + num(DATA.events_total) +
-        " attempts: every attempt from alerting IPs, then the most recent others. Counts and the chart cover all " + num(DATA.events_total) + "." }));
+        " attempts: compromise logins and alert windows first, then other attempts from alerting IPs, then the most recent others. Counts and the chart cover all " + num(DATA.events_total) + "." }));
     }
     logEls.status.replaceChildren(...statusParts);
 
     logEls.foot.replaceChildren();
     if (!matched.length) {
       logEls.foot.append(el("span", { text: "Nothing to show. Loosen a filter or clear them all." }));
-    } else if (matched.length > shown && shown >= MAX_ROWS) {
-      logEls.foot.append(el("span", { text: num(matched.length - shown) + " more match. Filter by IP, user, status or text to reach them." }));
     } else if (matched.length > shown) {
       const left = matched.length - shown;
-      const more = el("button", { type: "button", class: "btn", text: "Show " + num(Math.min(PAGE, left, MAX_ROWS - shown)) + " more" });
-      more.addEventListener("click", () => { logState.limit = Math.min(logState.limit + PAGE, MAX_ROWS); renderLog(true); });
+      const more = el("button", { type: "button", class: "btn", text: "Show " + num(Math.min(PAGE, left)) + " more" });
+      more.addEventListener("click", () => { logState.limit += PAGE; renderLog(true); });
       logEls.foot.append(more, el("span", { text: num(left) + " not shown" }));
     }
   }

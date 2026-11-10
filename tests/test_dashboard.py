@@ -114,11 +114,11 @@ def test_data_matches_pipeline(db):
     assert (data["alerts"][0]["account"], data["alerts"][0]["account_method"]) == ("git", "password")
     assert [a["account"] for a in data["alerts"][1:]] == [None, None]
     assert {a["ip"]: a["block_command"] for a in data["alerts"]} == {
-        "45.33.32.156": "iptables -A INPUT -s 45.33.32.156 -j DROP",
-        "2001:db8::bad": "ip6tables -A INPUT -s 2001:db8::bad -j DROP",
+        "45.33.32.156": "iptables -I INPUT -s 45.33.32.156 -j DROP",
+        "2001:db8::bad": "ip6tables -I INPUT -s 2001:db8::bad -j DROP",
     }
-    assert data["block_commands"] == ["iptables -A INPUT -s 45.33.32.156 -j DROP",
-                                      "ip6tables -A INPUT -s 2001:db8::bad -j DROP"]
+    assert data["block_commands"] == ["iptables -I INPUT -s 45.33.32.156 -j DROP",
+                                      "ip6tables -I INPUT -s 2001:db8::bad -j DROP"]
 
     ips = {r["ip"]: r for r in data["ips"]}
     assert ips["45.33.32.156"]["alert_types"] == ["POSSIBLE_COMPROMISE", "CREDENTIAL_STUFFING"]
@@ -347,6 +347,22 @@ def test_page_exposes_invisible_characters_but_keeps_newlines():
         assert not invisible.match(char), repr(char)
 
 
+def test_template_never_spreads_arrays_into_math_max_or_min():
+    # Math.max(...IPS.map(...)) throws RangeError past ~125,000 IPs and the
+    # rest of the page never renders. Comments may mention the pattern.
+    template = open(dashboard.TEMPLATE_PATH, encoding="utf-8").read()
+    code = [line for line in template.splitlines() if not line.strip().startswith("//")]
+    spreads = [line.strip() for line in code if re.search(r"Math\.(max|min)\([^)]*\.\.\.", line)]
+    assert spreads == []
+
+
+def test_compromise_alerts_carry_a_kill_command(db):
+    run(db, ATTACK_LOG)
+    alerts = dashboard.collect_dashboard_data()["alerts"]
+    assert {a["type"]: a["kill_command"] for a in alerts} == {
+        "POSSIBLE_COMPROMISE": "ss -K dst 45.33.32.156", "CREDENTIAL_STUFFING": None, "BRUTE_FORCE": None}
+
+
 def test_template_needs_both_placeholders():
     with pytest.raises(ValueError):
         dashboard.render_dashboard({}, template="<html>__CSP__</html>")
@@ -386,6 +402,26 @@ def test_logged_spellings_trust_the_last_source_in_the_line():
     assert dashboard.logged_spellings([{"ip_address": "7.7.7.7", "raw_line": raw}]) == {"7.7.7.7": ["7.7.7.7"]}
 
 
-def test_block_command_for_a_hostname_is_a_comment():
+@pytest.mark.parametrize("host", ["attacker.example", "x;touch${IFS}pwned", "a'b$(id)"])
+def test_block_command_for_a_hostname_is_inert_in_any_shell(host):
+    # zsh runs pasted text with interactive_comments off, so "# <host>" would
+    # execute the hostname. ": '<note>'" is a no-op in every shell.
+    import shlex
     from src.reporter import block_command
-    assert block_command("attacker.example") == "# attacker.example is a hostname, resolve it and block the IP"
+    argv = shlex.split(block_command(host))
+    assert argv[0] == ":" and len(argv) == 2 and argv[1].startswith(host + " is a hostname")
+
+
+@pytest.mark.skipif(not shutil.which("zsh"), reason="needs zsh")
+def test_block_command_for_a_hostname_runs_nothing_in_zsh(tmp_path):
+    from src.reporter import block_command
+    cmd = block_command("x;touch${IFS}pwned;#.example")
+    subprocess.run(["zsh", "-f", "-c", cmd], cwd=tmp_path, check=True)
+    assert not (tmp_path / "pwned").exists()
+
+
+def test_kill_command_only_for_ips():
+    from src.reporter import kill_command
+    assert kill_command("6.6.6.6") == "ss -K dst 6.6.6.6"
+    assert kill_command("2001:db8::1") == "ss -K dst 2001:db8::1"
+    assert kill_command("attacker.example") is None

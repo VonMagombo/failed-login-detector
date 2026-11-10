@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 
 import config
 import src.database as database
-from src.reporter import block_command, unique_ips
+from src.reporter import block_command, kill_command, unique_ips
 
 SCHEMA_VERSION = 1
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -247,6 +247,7 @@ def collect_dashboard_data(parse_results=None, log_path=None, generated_at=None)
             "account":        a['account'],
             "account_method": a['account_method'],
             "login_id":       a['login_id'],
+            "kill_command":   kill_command(a['ip_address']) if a['alert_type'] == 'POSSIBLE_COMPROMISE' else None,
         }
 
     return {

@@ -55,8 +55,8 @@ def test_full_pipeline(db):
     assert summary["45.33.32.156"]["first_seen"] == "2026-04-25 10:30:00"
 
     report = open(config.REPORT_PATH).read()
-    assert "ip6tables -A INPUT -s 2001:db8::bad -j DROP" in report
-    assert "iptables -A INPUT -s 45.33.32.156 -j DROP" in report
+    assert "ip6tables -I INPUT -s 2001:db8::bad -j DROP" in report
+    assert "iptables -I INPUT -s 45.33.32.156 -j DROP" in report
     assert "10.0.0.5 -j DROP" not in report
     assert "URGENT" in report
     assert "<< FLAGGED" in report
