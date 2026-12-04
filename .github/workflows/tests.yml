@@ -4,6 +4,10 @@ on:
   push:
   pull_request:
 
+# Tests only read the repo; the token gets nothing else.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest

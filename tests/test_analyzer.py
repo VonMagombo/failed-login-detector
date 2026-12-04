@@ -180,3 +180,57 @@ def test_lookback_boundary():
     outside = burst + [ev(7 * 86400 + 1, status="SUCCESS")]  # first failure ages out: 4 left
     assert len(detect_compromise(timeline(*inside))) == 1
     assert detect_compromise(timeline(*outside)) == []
+
+
+def test_lookback_boundary_counts_the_failure_exactly_on_the_edge():
+    # The first failure is exactly 7 days old: it is inside, so it's in the count
+    alert = detect_compromise(timeline(*[ev(i) for i in range(5)], ev(7 * 86400, status="SUCCESS")))[0]
+    assert (alert["failed_count"], alert["first_seen"]) == (5, "2026-04-25 10:00:00")
+
+
+def test_compromise_burst_spanning_exactly_the_window():
+    # 5 failures spread over exactly 10 minutes are a burst (same rule as brute force)
+    edge = [ev(s) for s in (0, 150, 300, 450, 600)]
+    assert len(detect_compromise(timeline(*edge, ev(700, status="SUCCESS")))) == 1
+    over = [ev(s) for s in (0, 150, 300, 450, 601)]
+    assert detect_compromise(timeline(*over, ev(700, status="SUCCESS"))) == []
+
+
+# --- Gaps found by mutation testing ------------------------------------------
+
+def test_exactly_three_usernames_is_credential_stuffing():
+    # README: "3 or more different usernames". The boundary itself.
+    users = ["root", "admin", "oracle", "root", "admin"]
+    alert = detect_brute_force(timeline(*[ev(i, user=u) for i, u in enumerate(users)]))[0]
+    assert alert["alert_type"] == "CREDENTIAL_STUFFING"
+    assert alert["usernames_tried"] == ["root", "admin", "oracle"]
+
+
+def test_usernames_are_counted_inside_the_burst_only():
+    # Unrelated failures hours later must not turn a brute force into stuffing
+    rows = [ev(i) for i in range(5)] + [ev(3600, user="alice"), ev(7200, user="bob")]
+    alert = detect_brute_force(timeline(*rows))[0]
+    assert alert["alert_type"] == "BRUTE_FORCE"
+    assert alert["usernames_tried"] == ["root"]
+    assert alert["details"] == "5 failures within 10 min (7 failures in total)"
+
+
+def test_find_peak_window_sorts_its_own_input():
+    got = find_peak_window([ev(0), ev(3600), ev(1), ev(2)], 10)
+    assert [r["timestamp"] for r in got] == [ev(0)["timestamp"], ev(1)["timestamp"], ev(2)["timestamp"]]
+
+
+def test_compromise_reports_every_recent_failure_not_just_the_burst():
+    rows = [ev(0, user="alice")] + [ev(3600 + i) for i in range(5)] + [ev(3700, status="SUCCESS")]
+    alert = detect_compromise(timeline(*rows))[0]
+    assert alert["first_seen"] == "2026-04-25 10:00:00"
+    assert alert["last_seen"] == "2026-04-25 11:01:40"
+    assert alert["failed_count"] == 6
+    assert alert["usernames_tried"] == ["alice", "root"]
+
+
+def test_low_severity_when_threshold_lowered(monkeypatch):
+    # README: LOW only appears if FAILED_LOGIN_THRESHOLD is lowered below 5
+    monkeypatch.setattr(config, "FAILED_LOGIN_THRESHOLD", 3)
+    alert = detect_brute_force(timeline(ev(0), ev(1), ev(2)))[0]
+    assert (alert["severity"], alert["failed_count"]) == ("LOW", 3)

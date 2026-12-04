@@ -1,8 +1,12 @@
 # src/reporter.py
 import ipaddress
+import json
+import shlex
 import config
 import src.database as database
 from datetime import datetime
+from src.safe_files import write_private
+from src.safe_text import terminal_safe
 
 
 def get_severity_symbol(severity):
@@ -15,6 +19,21 @@ def get_severity_symbol(severity):
     return symbols.get(severity, "[?]")
 
 
+def format_usernames(stored):
+    """
+    The usernames_tried column (a JSON list) as one readable line.
+    Plain names print as-is. A name that would read as something else
+    (contains a comma or quote, has edge whitespace, is empty) is printed
+    JSON-quoted, so "x, root, admin" can't pass for three accounts.
+    """
+    names = json.loads(stored) if stored else []
+    def show(name):
+        if not name or name != name.strip() or any(c in name for c in ',"\\'):
+            return json.dumps(name)
+        return name
+    return ", ".join(show(n) for n in names)
+
+
 def unique_ips(alerts):
     """IPs from the alerts, once each, in alert order (most severe first)."""
     return list(dict.fromkeys(a['ip_address'] for a in alerts))
@@ -23,14 +42,32 @@ def unique_ips(alerts):
 def block_command(source):
     """
     The firewall rule for one source: iptables for IPv4, ip6tables for IPv6.
-    A hostname (sshd UseDNS) can't be blocked reliably, so say that instead.
+
+    -I (insert at the top), not -A: an appended DROP lands after the host's
+    existing "ACCEPT port 22" or ufw rules and never matches.
+
+    A hostname (sshd UseDNS) comes from a PTR record the attacker controls, so
+    resolving it can return anyone's address. Instead of a rule, emit a note
+    as `: '...'`, a no-op in every shell. A `# ...` comment is not: zsh runs
+    pasted text with interactive_comments off, and the hostname is attacker text.
     """
     try:
         version = ipaddress.ip_address(source).version
     except ValueError:
-        return f"# {source} is a hostname, resolve it and block the IP"
+        note = (f"{source} is a hostname from sshd UseDNS; its DNS is attacker-controlled, so don't "
+                "resolve it. Take the IP from sshd's 'Connection from' lines (LogLevel VERBOSE).")
+        return f": {shlex.quote(note)}"
     tool = "iptables" if version == 4 else "ip6tables"
-    return f"{tool} -A INPUT -s {source} -j DROP"
+    return f"{tool} -I INPUT -s {source} -j DROP"
+
+
+def kill_command(source):
+    """Ends the live SSH sessions from an IP (the block only stops new ones). None for hostnames."""
+    try:
+        ipaddress.ip_address(source)
+    except ValueError:
+        return None
+    return f"ss -K dst {source}"
 
 
 def generate_report():
@@ -72,7 +109,7 @@ def generate_report():
             lines.append(f"     Type       : {alert['alert_type']}")
             lines.append(f"     IP Address : {alert['ip_address']}")
             lines.append(f"     Failures   : {alert['failed_count']}")
-            lines.append(f"     Usernames  : {alert['usernames_tried']}")
+            lines.append(f"     Usernames  : {format_usernames(alert['usernames_tried'])}")
             lines.append(f"     First seen : {alert['first_seen']}")
             lines.append(f"     Last seen  : {alert['last_seen']}")
             if alert['details']:
@@ -115,6 +152,8 @@ def generate_report():
             lines.append("    reset the passwords, and check the accounts for persistence:")
             for a in compromised:
                 lines.append(f"      {a['ip_address']}: {a['details']}")
+                if kill_command(a['ip_address']):
+                    lines.append(f"      {kill_command(a['ip_address'])}")
         lines.append("  - Enable account lockout after 5 failed attempts")
         lines.append("  - Consider deploying fail2ban on SSH service")
         lines.append("  - Disable password auth (PasswordAuthentication no) and use keys")
@@ -126,11 +165,12 @@ def generate_report():
     lines.append("=" * 60)
 
     # Print to terminal
-    report_text = "\n".join(lines)
+    # Escaped once, on the final text, so no field can slip past: the analyst
+    # reviews the same commands on screen that the file contains.
+    report_text = terminal_safe("\n".join(lines))
     print(report_text)
 
     # Save to file
-    with open(config.REPORT_PATH, 'w') as f:
-        f.write(report_text)
+    write_private(config.REPORT_PATH, report_text)
 
     print(f"\n[REPORT] Saved to: {config.REPORT_PATH}")

@@ -8,6 +8,7 @@ venv/
 # Generated on every run
 database/*.db
 reports/*.txt
+reports/*.html
 
 # Secrets
 .env

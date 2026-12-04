@@ -1,0 +1,1692 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="__CSP__">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Failed Login Detector</title>
+<style>
+/* ---------------------------------------------------------------------------
+   Tokens. Dark is the primary look; light comes from prefers-color-scheme.
+   Severity hues are the only loud color on the page. Chart series colors are
+   validated (dataviz validator) against each theme's panel surface.
+   ------------------------------------------------------------------------ */
+:root {
+  color-scheme: dark;
+  --bg: #0b0d10;
+  --panel: #13161b;
+  --panel-2: #181c22;
+  --raised: #1f242b;
+  --hover: #262c34;
+  --row-hover: rgba(255, 255, 255, .035);
+  --line: #252a32;
+  --line-strong: #363d47;
+  --grid: #1d2128;
+  --axis: #3f4651;
+  --text: #e7e9ec;
+  --text-2: #aab1bb;
+  --muted: #8a929e;
+  --link: #8cb8ff;
+  --focus: #8cb8ff;
+  --code-bg: #0e1014;
+
+  --crit: #f2555a; --crit-ink: #ff9c9c; --crit-tint: rgba(242, 85, 90, .13); --crit-line: rgba(242, 85, 90, .45);
+  --high: #f0883e; --high-ink: #ffb27d; --high-tint: rgba(240, 136, 62, .12); --high-line: rgba(240, 136, 62, .45);
+  --med:  #d6a72f; --med-ink:  #ebc96b; --med-tint:  rgba(214, 167, 47, .12); --med-line:  rgba(214, 167, 47, .45);
+  --low:  #7d9cc4; --low-ink:  #a9c1df; --low-tint:  rgba(125, 156, 196, .12); --low-line:  rgba(125, 156, 196, .45);
+  --ok:   #3fb950; --ok-ink:   #74d987; --ok-tint:   rgba(63, 185, 80, .12);  --ok-line:   rgba(63, 185, 80, .45);
+  --none: #8a929e; --none-ink: #c3c8cf; --none-tint: rgba(138, 146, 158, .12); --none-line: rgba(138, 146, 158, .4);
+
+  --s-failed: #3987e5;
+  --s-success: #199e70;
+
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+  --verdict: var(--none); --verdict-ink: var(--none-ink); --verdict-tint: var(--none-tint); --verdict-line: var(--none-line);
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #f1f3f6;
+    --panel: #ffffff;
+    --panel-2: #f7f8fa;
+    --raised: #eef0f3;
+    --hover: #e4e7ec;
+    --row-hover: rgba(15, 23, 42, .035);
+    --line: #dde1e7;
+    --line-strong: #c3c9d1;
+    --grid: #eceef2;
+    --axis: #aeb5bf;
+    --text: #14171c;
+    --text-2: #474e59;
+    --muted: #5d6571;
+    --link: #1a5fc8;
+    --focus: #1a5fc8;
+    --code-bg: #f6f7f9;
+
+    --crit: #d1242f; --crit-ink: #b0121d; --crit-tint: rgba(209, 36, 47, .07); --crit-line: rgba(209, 36, 47, .4);
+    --high: #d65f0e; --high-ink: #9a4100; --high-tint: rgba(214, 95, 14, .08); --high-line: rgba(214, 95, 14, .4);
+    --med:  #c08a00; --med-ink:  #765300; --med-tint:  rgba(192, 138, 0, .1);  --med-line:  rgba(192, 138, 0, .45);
+    --low:  #557fb3; --low-ink:  #2d5585; --low-tint:  rgba(85, 127, 179, .09); --low-line:  rgba(85, 127, 179, .4);
+    --ok:   #1f883d; --ok-ink:   #17692f; --ok-tint:   rgba(31, 136, 61, .08);  --ok-line:   rgba(31, 136, 61, .4);
+    --none: #6b7380; --none-ink: #474e59; --none-tint: rgba(107, 115, 128, .08); --none-line: rgba(107, 115, 128, .35);
+
+    --s-failed: #2a78d6;
+    --s-success: #11966a;
+  }
+}
+
+/* Severity scopes: any element tagged sev-* exposes --sev, --sev-ink, --sev-tint, --sev-line. */
+.sev-crit { --sev: var(--crit); --sev-ink: var(--crit-ink); --sev-tint: var(--crit-tint); --sev-line: var(--crit-line); }
+.sev-high { --sev: var(--high); --sev-ink: var(--high-ink); --sev-tint: var(--high-tint); --sev-line: var(--high-line); }
+.sev-med  { --sev: var(--med);  --sev-ink: var(--med-ink);  --sev-tint: var(--med-tint);  --sev-line: var(--med-line); }
+.sev-low  { --sev: var(--low);  --sev-ink: var(--low-ink);  --sev-tint: var(--low-tint);  --sev-line: var(--low-line); }
+.sev-ok   { --sev: var(--ok);   --sev-ink: var(--ok-ink);   --sev-tint: var(--ok-tint);   --sev-line: var(--ok-line); }
+.sev-none { --sev: var(--none); --sev-ink: var(--none-ink); --sev-tint: var(--none-tint); --sev-line: var(--none-line); }
+
+/* --- base ---------------------------------------------------------------- */
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { -webkit-text-size-adjust: 100%; scroll-padding-top: 72px; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.45 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+h1, h2, h3, p { margin: 0; }
+code, pre, kbd, .mono { font-family: var(--mono); }
+.num, td, .tnum { font-variant-numeric: tabular-nums; }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 3px; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.skip { position: absolute; left: 12px; top: -48px; z-index: 50; padding: 8px 12px; background: var(--raised); color: var(--text); border-radius: 6px; }
+.skip:focus { top: 8px; }
+
+/* --- top status bar ---------------------------------------------------------- */
+.topbar {
+  position: sticky; top: 0; z-index: 30;
+  background: var(--bg);
+  background: color-mix(in srgb, var(--bg) 86%, transparent);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  border-top: 3px solid var(--verdict);
+  border-bottom: 1px solid var(--line);
+}
+.topbar-inner {
+  max-width: 1440px; margin: 0 auto; padding: 8px 20px;
+  display: flex; align-items: center; gap: 8px 18px; flex-wrap: wrap;
+}
+.brand { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.brand svg { flex: none; color: var(--text-2); }
+.brand-name { font-weight: 650; font-size: 14px; letter-spacing: -.005em; white-space: nowrap; }
+.brand-sub { color: var(--muted); font: 12px var(--mono); white-space: nowrap; }
+.pill {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 2px 10px 2px 8px; border-radius: 999px;
+  font: 650 11px/1.7 var(--mono); letter-spacing: .09em; text-transform: uppercase;
+  color: var(--verdict-ink); background: var(--verdict-tint);
+  box-shadow: inset 0 0 0 1px var(--verdict-line);
+  white-space: nowrap;
+}
+.pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--verdict); }
+.jump { display: flex; gap: 2px; }
+.jump a {
+  color: var(--text-2); text-decoration: none; font-size: 12.5px;
+  padding: 4px 8px; border-radius: 5px;
+}
+.jump a:hover { color: var(--text); background: var(--raised); }
+.run-meta { margin-left: auto; color: var(--muted); font: 12px var(--mono); white-space: nowrap; }
+@media (max-width: 1180px) { .jump { display: none; } }
+@media (max-width: 640px) {
+  .topbar-inner { padding: 7px 16px; }
+  .brand-sub { display: none; }
+  .run-meta { margin-left: 0; width: 100%; white-space: normal; }
+}
+
+/* --- page grid -------------------------------------------------------------- */
+.page { max-width: 1440px; margin: 0 auto; padding: 14px 20px 40px; display: grid; gap: 12px; }
+.page > *, .row > * { min-width: 0; }
+.row { display: grid; gap: 12px; }
+.row-hero { grid-template-columns: minmax(0, 1.85fr) minmax(0, 1fr); }
+.row-split { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); align-items: start; }
+@media (max-width: 980px) { .row-hero, .row-split { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 640px) { .page { padding: 12px 16px 32px; gap: 10px; } }
+
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
+.panel > section, section.panel { scroll-margin-top: 72px; }
+.panel-head {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px;
+  padding: 11px 16px 10px; border-bottom: 1px solid var(--line);
+}
+.panel-head h2 {
+  font: 650 11.5px/1.3 var(--sans); letter-spacing: .09em; text-transform: uppercase; color: var(--text-2);
+}
+.panel-head h2:focus { outline: none; }
+.panel-head h2:focus-visible { outline: 2px solid var(--focus); }
+.count { font: 600 11.5px/1.3 var(--mono); color: var(--muted); }
+.panel-head .meta { margin-left: auto; color: var(--muted); font-size: 12px; }
+.panel-body { padding: 14px 16px; }
+
+.empty {
+  display: grid; justify-items: start; gap: 4px;
+  padding: 18px 16px; color: var(--text-2); font-size: 13px;
+}
+.empty strong { color: var(--text); font-weight: 600; font-size: 13.5px; }
+.panel-body > .empty { padding: 2px 0; }
+
+/* --- badges, tags, chips ---------------------------------------------------- */
+.badge {
+  display: inline-flex; align-items: center; gap: 6px; flex: none;
+  padding: 1px 7px; border-radius: 4px;
+  font: 650 10.5px/1.75 var(--mono); letter-spacing: .07em; text-transform: uppercase;
+  color: var(--sev-ink); background: var(--sev-tint); box-shadow: inset 0 0 0 1px var(--sev-line);
+  white-space: nowrap;
+}
+.badge::before { content: ""; width: 6px; height: 6px; border-radius: 1px; background: var(--sev); }
+.tag {
+  display: inline-block; padding: 0 5px; border-radius: 3px; margin-left: 6px; vertical-align: 1px;
+  font: 600 10px/1.6 var(--mono); letter-spacing: .05em; text-transform: uppercase;
+  color: var(--text-2); box-shadow: inset 0 0 0 1px var(--line-strong);
+  white-space: nowrap;
+}
+.tag.sev-crit, .tag.sev-high, .tag.sev-med, .tag.sev-low { color: var(--sev-ink); background: var(--sev-tint); box-shadow: inset 0 0 0 1px var(--sev-line); }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip {
+  font: 12px/1.6 var(--mono); padding: 0 6px; border-radius: 4px;
+  background: var(--raised); color: var(--text);
+  max-width: 24ch; overflow: hidden; text-overflow: ellipsis; white-space: pre;
+}
+.chip-more { border: 0; cursor: pointer; color: var(--link); background: transparent; box-shadow: inset 0 0 0 1px var(--line-strong); }
+
+/* --- buttons & links ---------------------------------------------------------- */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: none;
+  padding: 5px 10px; min-height: 30px; border-radius: 5px; cursor: pointer;
+  font: 550 12.5px/1.2 var(--sans); color: var(--text);
+  background: var(--raised); border: 1px solid var(--line-strong);
+  transition: background-color .12s, border-color .12s, color .12s;
+  white-space: nowrap;
+}
+.btn:hover { background: var(--hover); }
+.btn svg { flex: none; }
+.btn[data-state="ok"] { color: var(--ok-ink); border-color: var(--ok-line); background: var(--ok-tint); }
+.btn[data-state="manual"] { color: var(--med-ink); border-color: var(--med-line); background: var(--med-tint); }
+.btn-primary { background: var(--text); color: var(--panel); border-color: var(--text); }
+.btn-primary:hover { background: var(--text-2); border-color: var(--text-2); }
+.btn-quiet { background: transparent; border-color: transparent; color: var(--link); padding-inline: 6px; }
+.btn-quiet:hover { background: var(--raised); }
+.ip-link {
+  background: none; border: 0; padding: 0; cursor: pointer; text-align: left;
+  font: inherit; font-family: var(--mono); color: var(--link);
+  text-decoration: underline; text-decoration-style: dotted; text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px; overflow-wrap: anywhere;
+}
+.ip-link:hover { text-decoration-style: solid; text-decoration-color: currentColor; }
+.ip-link.is-active { color: var(--text); font-weight: 650; text-decoration: none; }
+
+/* --- command blocks ------------------------------------------------------------ */
+.cmd { display: flex; gap: 6px; align-items: flex-start; min-width: 0; }
+.cmd pre {
+  flex: 1; min-width: 0; margin: 0; padding: 6px 10px;
+  background: var(--code-bg); border: 1px solid var(--line); border-radius: 5px;
+  font: 12.5px/1.55 var(--mono); color: var(--text);
+  overflow-x: auto; white-space: pre;
+}
+.cmd pre::before { content: "$ "; color: var(--muted); }
+.cmd.multi pre::before { content: none; }
+.cmd .btn { min-height: 32px; }
+
+/* --- verdict hero ------------------------------------------------------------- */
+.hero {
+  position: relative; overflow: hidden;
+  padding: 18px 22px 20px;
+  border-left: 4px solid var(--sev);
+  background: linear-gradient(100deg, var(--sev-tint), transparent 62%), var(--panel);
+}
+.hero-kicker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; color: var(--text-2); font-size: 12.5px; }
+.hero-kicker .kicker-word { font: 650 12px/1.4 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--sev-ink); }
+.hero-title {
+  margin: 12px 0 0; font: 680 clamp(22px, 2.9vw, 34px)/1.16 var(--sans); letter-spacing: -.015em;
+  overflow-wrap: anywhere;
+}
+.hero-title code {
+  font-weight: 620; font-size: .86em; letter-spacing: 0;
+  padding: 0 .22em; border-radius: 5px; background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.hero-lede { margin-top: 8px; color: var(--text-2); max-width: 72ch; }
+.facts {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 1px; margin: 16px 0 0; padding: 0;
+  background: var(--line); border: 1px solid var(--line); border-radius: 6px; overflow: hidden;
+}
+.fact { background: var(--panel-2); padding: 8px 12px; min-width: 0; }
+.fact dt { font: 600 10.5px/1.4 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.fact dd { margin: 3px 0 0; font: 550 15px/1.35 var(--mono); overflow-wrap: anywhere; }
+.fact dd small { display: block; font: 12px/1.4 var(--sans); color: var(--muted); margin-top: 1px; }
+.hero-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; align-items: flex-start; }
+.hero-actions .cmd { flex: 1 1 320px; }
+.more-comp { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+.more-comp h3 { font: 650 11px/1.4 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
+.comp-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.comp-list li { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; font-size: 13px; }
+.comp-list .mono { overflow-wrap: anywhere; }
+
+/* --- response (block list) ------------------------------------------------------ */
+.response { display: flex; flex-direction: column; }
+.response .panel-body { display: grid; gap: 10px; }
+.response .cmd { flex-direction: column; align-items: stretch; }
+.response pre { max-height: 220px; overflow: auto; }
+.response .cmd .btn { align-self: flex-start; }
+.note { color: var(--muted); font-size: 12px; }
+.note code { font-size: 11.5px; color: var(--text-2); }
+
+/* --- KPI strip ------------------------------------------------------------------- */
+.kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 1px; background: var(--line); border-radius: 8px 8px 0 0; overflow: hidden; }
+.kpi { background: var(--panel); padding: 12px 16px 13px; position: relative; min-width: 0; }
+.kpi.sev-crit, .kpi.sev-high, .kpi.sev-med, .kpi.sev-low { box-shadow: inset 0 3px 0 var(--sev); }
+.kpi-label { font: 600 10.5px/1.4 var(--sans); letter-spacing: .09em; text-transform: uppercase; color: var(--text-2); }
+.kpi-value { font: 640 27px/1.1 var(--sans); margin-top: 7px; letter-spacing: -.01em; }
+.kpi-sub { font-size: 12px; color: var(--muted); margin-top: 3px; }
+.kpi-sub.sev-ink { color: var(--sev-ink); }
+.runstrip {
+  display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 0; padding: 9px 16px;
+  border-top: 1px solid var(--line); font-size: 12px; color: var(--text-2);
+}
+.runstrip div { display: flex; gap: 6px; min-width: 0; align-items: baseline; }
+.runstrip dt { color: var(--muted); font: 600 10.5px/1.4 var(--sans); letter-spacing: .08em; text-transform: uppercase; }
+.runstrip dd { margin: 0; font-family: var(--mono); overflow-wrap: anywhere; min-width: 0; }
+.runstrip .rules dd { font-family: var(--sans); }
+@media (max-width: 1100px) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .kpi-value { font-size: 23px; } }
+
+/* --- activity chart --------------------------------------------------------------- */
+.chart-top { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; margin-bottom: 6px; }
+.chart-unit { font-size: 12px; color: var(--text-2); }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 0 auto; padding: 0; list-style: none; font-size: 12px; color: var(--text-2); }
+.legend li { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+.sw-failed { background: var(--s-failed); }
+.sw-success { background: var(--s-success); }
+.sw-window { width: 16px; background: var(--crit-tint); box-shadow: inset 0 3px 0 var(--crit); border-radius: 1px; }
+.chart { position: relative; min-height: 120px; border-radius: 4px; }
+.chart svg { display: block; overflow: visible; }
+code, .mono, .ip-link, .user-cell, .fchip { unicode-bidi: isolate; }
+.chart-caption { margin-top: 8px; font-size: 12px; color: var(--muted); }
+.chart .gridline { stroke: var(--grid); stroke-width: 1; shape-rendering: crispEdges; }
+.chart .baseline { stroke: var(--axis); stroke-width: 1; shape-rendering: crispEdges; }
+.chart .tick { stroke: var(--axis); shape-rendering: crispEdges; }
+.chart .tick-label { fill: var(--muted); font: 11px var(--mono); font-variant-numeric: tabular-nums; }
+.chart .tick-label.day { fill: var(--text-2); font-weight: 600; }
+.chart .bar-failed { fill: var(--s-failed); }
+.chart .bar-success { fill: var(--s-success); }
+.chart .band { fill: var(--sev); fill-opacity: .11; }
+.chart .band-edge { stroke: var(--sev); stroke-opacity: .55; stroke-width: 1; shape-rendering: crispEdges; }
+.chart .lane-seg { fill: var(--sev); }
+.chart .lane-label { fill: var(--text-2); font: 600 10.5px var(--mono); }
+.chart .lane-hit { fill: transparent; cursor: pointer; }
+.chart .lane-hit:focus-visible { outline: none; stroke: var(--focus, currentColor); stroke-width: 2; }
+.chart .hover-col { fill: var(--text); fill-opacity: .07; pointer-events: none; }
+.chart .overlay { fill: transparent; }
+.tip {
+  position: absolute; z-index: 5; pointer-events: none;
+  min-width: 170px; max-width: 280px; padding: 8px 10px;
+  background: var(--panel-2); border: 1px solid var(--line-strong); border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .28);
+  font-size: 12px; line-height: 1.45;
+}
+.tip-title { font: 600 12px var(--mono); color: var(--text-2); margin-bottom: 4px; }
+.tip-row { display: flex; align-items: center; gap: 7px; }
+.tip-row strong { font: 650 13px var(--mono); min-width: 3ch; text-align: right; }
+.tip-row span:last-child { color: var(--text-2); }
+.key { width: 10px; height: 2px; border-radius: 1px; flex: none; }
+.key-failed { background: var(--s-failed); }
+.key-success { background: var(--s-success); }
+.tip-sep { border-top: 1px solid var(--line); margin: 6px 0; }
+.tip-alert { display: flex; gap: 6px; align-items: center; margin-top: 3px; flex-wrap: wrap; }
+.tip-alert .mono { overflow-wrap: anywhere; }
+details.data-table { margin-top: 10px; font-size: 12.5px; }
+details.data-table summary { cursor: pointer; color: var(--link); width: max-content; max-width: 100%; }
+details.data-table .table-wrap { max-height: 280px; margin-top: 8px; border: 1px solid var(--line); border-radius: 6px; }
+
+/* --- alerts list -------------------------------------------------------------------- */
+.alert-list { list-style: none; margin: 0; padding: 0; }
+.alert {
+  display: grid; gap: 8px; padding: 13px 16px 14px 14px;
+  border-left: 3px solid var(--sev); border-bottom: 1px solid var(--line);
+}
+.alert:last-child { border-bottom: 0; border-radius: 0 0 0 7px; }
+.alert-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.alert-type { font-weight: 650; font-size: 14px; }
+.alert-ip { font-size: 13.5px; }
+.alert-count { margin-left: auto; font: 600 12.5px var(--mono); color: var(--text-2); white-space: nowrap; }
+.alert-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; font-size: 13px; align-items: baseline; }
+.alert-grid dt { font: 600 10.5px/1.6 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.alert-grid dd { margin: 0; min-width: 0; color: var(--text-2); }
+.alert-grid dd.mono { font-size: 12.5px; color: var(--text); }
+@media (max-width: 520px) { .alert-grid { grid-template-columns: minmax(0, 1fr); } .alert-grid dd { margin-bottom: 4px; } .alert-count { margin-left: 0; } }
+
+/* --- accounts ----------------------------------------------------------------------- */
+.acct-list { list-style: none; margin: 0; padding: 6px 0; }
+.acct { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 10px; padding: 6px 16px; align-items: baseline; }
+.acct:hover { background: var(--row-hover); }
+.acct-name { min-width: 0; display: flex; align-items: baseline; gap: 6px; font-size: 13px; }
+.acct-name .ip-link { white-space: pre; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.acct-name .tag { flex: none; }
+.acct-nums { font: 12px var(--mono); color: var(--text-2); white-space: nowrap; }
+.acct-nums b { color: var(--text); font-weight: 650; }
+.acct-bar { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--grid); overflow: hidden; }
+.acct-bar span { display: block; height: 100%; background: var(--s-failed); border-radius: 2px; }
+
+/* --- tables ------------------------------------------------------------------------- */
+.table-wrap { overflow: auto; -webkit-overflow-scrolling: touch; }
+.table-wrap.tall { max-height: min(68vh, 720px); }
+table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
+th {
+  position: sticky; top: 0; z-index: 1;
+  text-align: left; padding: 7px 12px; white-space: nowrap;
+  font: 650 10.5px/1.5 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--text-2);
+  background: var(--panel-2); border-bottom: 1px solid var(--line);
+}
+td { padding: 6px 12px; border-bottom: 1px solid var(--grid); white-space: nowrap; vertical-align: middle; }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr:hover td { background: var(--row-hover); }
+.num { text-align: right; }
+td.mono { font-size: 12.5px; }
+th .sort {
+  all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+  font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; border-radius: 3px;
+}
+th .sort:hover { color: var(--text); }
+th .sort:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+th.num .sort { flex-direction: row-reverse; }
+.sort-ind { width: 8px; color: var(--muted); font-size: 9px; }
+th[aria-sort="ascending"], th[aria-sort="descending"] { color: var(--text); }
+tr.flagged td:first-child { box-shadow: inset 3px 0 0 var(--sev); }
+.flag { color: var(--sev-ink); font-size: 11px; margin-right: 6px; }
+.minibar { display: flex; gap: 2px; width: 120px; height: 6px; }
+.minibar span { display: block; height: 100%; border-radius: 1px; }
+.minibar .mf { background: var(--s-failed); }
+.minibar .ms { background: var(--s-success); }
+.dim { color: var(--muted); }
+.table-foot { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 10px 16px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
+.table-foot:empty { display: none; }
+
+/* --- event log --------------------------------------------------------------------- */
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.search { position: relative; flex: 1 1 260px; max-width: 420px; }
+.search input {
+  width: 100%; padding: 6px 34px 6px 30px; min-height: 32px;
+  font: 13px var(--mono); color: var(--text);
+  background: var(--code-bg); border: 1px solid var(--line-strong); border-radius: 5px;
+}
+.search input::placeholder { color: var(--muted); font-family: var(--sans); }
+.search input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.search svg { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+.search kbd {
+  position: absolute; right: 7px; top: 50%; transform: translateY(-50%);
+  font: 11px/1.4 var(--mono); padding: 0 5px; border-radius: 3px; color: var(--muted);
+  box-shadow: inset 0 0 0 1px var(--line-strong); pointer-events: none;
+}
+.seg { display: inline-flex; border: 1px solid var(--line-strong); border-radius: 5px; overflow: hidden; }
+.seg button {
+  border: 0; background: transparent; padding: 5px 11px; min-height: 30px; cursor: pointer;
+  font: 550 12.5px/1.2 var(--sans); color: var(--text-2);
+}
+.seg button + button { border-left: 1px solid var(--line-strong); }
+.seg button[aria-pressed="true"] { background: var(--raised); color: var(--text); box-shadow: inset 0 -2px 0 var(--text-2); }
+.seg button:focus-visible { outline-offset: -2px; }
+.filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.fchip {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
+  padding: 3px 6px 3px 9px; border-radius: 999px; cursor: pointer; min-height: 28px;
+  font: 12.5px/1.2 var(--sans); color: var(--text);
+  background: var(--raised); border: 1px solid var(--line-strong);
+}
+.fchip:hover { background: var(--hover); }
+.fchip .mono { overflow: hidden; text-overflow: ellipsis; white-space: pre; max-width: 30ch; }
+.fchip .x { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--hover); color: var(--text-2); font-size: 12px; line-height: 1; }
+.log-status { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; padding: 8px 16px; font-size: 12.5px; color: var(--text-2); border-bottom: 1px solid var(--line); }
+.log-status b { color: var(--text); font-weight: 650; }
+.trunc { color: var(--muted); }
+/* Fixed layout: appending rows never re-measures the ones already drawn. */
+.log-table { table-layout: fixed; min-width: 720px; }
+.log-table td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log-table .c-time { width: 150px; } .log-table .c-status { width: 160px; } .log-table .c-ip { width: 26%; }
+.log-table .c-method { width: 120px; } .log-table .c-port { width: 84px; }
+.trunc.partial { color: var(--text-2); }
+.trunc.partial b { color: var(--high-ink); }
+.trunc.partial code { overflow-wrap: anywhere; user-select: all; }
+.st { display: inline-flex; align-items: center; gap: 6px; font: 600 11px/1.4 var(--mono); letter-spacing: .05em; }
+.st::before { content: ""; width: 8px; height: 8px; border-radius: 2px; }
+.st-failed { color: var(--text-2); }
+.st-failed::before { background: var(--s-failed); }
+.st-success { color: var(--text); }
+.st-success::before { background: var(--s-success); }
+.user-cell { max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: pre; display: inline-block; vertical-align: bottom; }
+tr.is-compromise td { background: var(--crit-tint); }
+tr.is-compromise td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
+
+/* --- footer -------------------------------------------------------------------------- */
+.footer { max-width: 1440px; margin: 0 auto; padding: 0 20px 28px; color: var(--muted); font-size: 12px; display: flex; flex-wrap: wrap; gap: 4px 18px; }
+@media (max-width: 640px) { .footer { padding: 0 16px 24px; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+}
+@media print {
+  .topbar { position: static; }
+  .toolbar, .btn, .skip { display: none; }
+  .table-wrap.tall { max-height: none; }
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#alerts">Skip to alerts</a>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.8 4.5 5.6v6.1c0 4.5 3.1 8.2 7.5 9.5 4.4-1.3 7.5-5 7.5-9.5V5.6Z"/><path d="m8.6 10.4 2.3 2.3-2.3 2.3M12.6 15h3"/></svg>
+      <span class="brand-name">Failed Login Detector</span>
+      <span class="brand-sub">sshd auth log</span>
+    </div>
+    <span class="pill" id="verdict-pill" role="status"></span>
+    <nav class="jump" aria-label="Sections">
+      <a href="#activity">Activity</a>
+      <a href="#alerts">Alerts</a>
+      <a href="#accounts">Accounts</a>
+      <a href="#ips">Source IPs</a>
+      <a href="#log">Event log</a>
+    </nav>
+    <span class="run-meta" id="run-meta"></span>
+  </div>
+</header>
+
+<main class="page" id="main">
+  <div class="row row-hero">
+    <section class="panel hero" id="verdict" aria-labelledby="verdict-title"></section>
+    <section class="panel response" id="response" aria-labelledby="response-title">
+      <div class="panel-head"><h2 id="response-title">Block list</h2><span class="count" id="response-count"></span></div>
+      <div class="panel-body" id="response-body"></div>
+    </section>
+  </div>
+
+  <section class="panel" aria-label="Summary">
+    <div class="kpis" id="kpis"></div>
+    <dl class="runstrip" id="runstrip"></dl>
+  </section>
+
+  <section class="panel" id="activity" aria-labelledby="activity-title">
+    <div class="panel-head"><h2 id="activity-title">Activity</h2><span class="meta" id="activity-meta"></span></div>
+    <div class="panel-body">
+      <div class="chart-top" id="chart-top">
+        <span class="chart-unit" id="chart-unit"></span>
+        <ul class="legend" aria-label="Legend">
+          <li><span class="sw sw-failed"></span>Failed</li>
+          <li><span class="sw sw-success"></span>Successful</li>
+          <li><span class="sw sw-window"></span>Alert window, labeled by severity</li>
+        </ul>
+      </div>
+      <div class="chart" id="chart"></div>
+      <p class="chart-caption" id="chart-caption"></p>
+      <details class="data-table" id="chart-table"><summary>Chart data as a table</summary></details>
+    </div>
+  </section>
+
+  <div class="row row-split">
+    <section class="panel" id="alerts" aria-labelledby="alerts-title">
+      <div class="panel-head"><h2 id="alerts-title" tabindex="-1">Alerts</h2><span class="count" id="alerts-count"></span><span class="meta" id="alerts-meta"></span></div>
+      <div id="alerts-body"></div>
+    </section>
+    <section class="panel" id="accounts" aria-labelledby="accounts-title">
+      <div class="panel-head"><h2 id="accounts-title">Targeted accounts</h2><span class="meta">by failed attempts</span></div>
+      <div id="accounts-body"></div>
+    </section>
+  </div>
+
+  <section class="panel" id="ips" aria-labelledby="ips-title">
+    <div class="panel-head"><h2 id="ips-title">Source IPs</h2><span class="count" id="ips-count"></span><span class="meta">Select an IP to see its attempts in the event log</span></div>
+    <div id="ips-body"></div>
+  </section>
+
+  <section class="panel" id="log" aria-labelledby="log-title">
+    <div class="panel-head"><h2 id="log-title" tabindex="-1">Event log</h2><span class="count" id="log-count"></span><span class="meta">parsed attempts, oldest first</span></div>
+    <div id="log-body"></div>
+  </section>
+</main>
+
+<footer class="footer" id="footer"></footer>
+<div class="sr-only" aria-live="polite" id="live"></div>
+
+<script id="dashboard-data" type="application/json">__DASHBOARD_DATA__</script>
+<script>
+"use strict";
+(function () {
+  // Every attacker-controlled string (usernames, IPs, details) reaches the DOM
+  // through textContent / setAttribute in el(), never through HTML parsing.
+  const DATA = JSON.parse(document.getElementById("dashboard-data").textContent);
+  const SUMMARY = DATA.summary || {};
+  const SOURCE = DATA.source || {};
+  const TH = DATA.thresholds || {};
+  const ALERTS = DATA.alerts || [];
+  const IPS = DATA.ips || [];
+  const EVENTS = DATA.events || [];
+  const USERNAMES = DATA.usernames || [];
+  const TIMELINE = DATA.timeline || { bucket_minutes: null, buckets: [] };
+
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const PAGE = 200;            // event rows rendered per "show more"
+  const IP_PAGE = 100;         // IP rows rendered per "show more"
+  const REDUCED_MOTION = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+
+  const SEVERITY = {
+    CRITICAL: { rank: 4, cls: "sev-crit", short: "CRIT" },
+    HIGH:     { rank: 3, cls: "sev-high", short: "HIGH" },
+    MEDIUM:   { rank: 2, cls: "sev-med",  short: "MED" },
+    LOW:      { rank: 1, cls: "sev-low",  short: "LOW" },
+  };
+  const sev = (s) => SEVERITY[s] || { rank: 0, cls: "sev-none", short: String(s || "?").slice(0, 4).toUpperCase() };
+  const TYPE_LABEL = {
+    POSSIBLE_COMPROMISE: "Possible compromise",
+    CREDENTIAL_STUFFING: "Credential stuffing",
+    BRUTE_FORCE: "Brute force",
+  };
+  const TYPE_SHORT = { POSSIBLE_COMPROMISE: "Compromise", CREDENTIAL_STUFFING: "Stuffing", BRUTE_FORCE: "Brute force" };
+  const typeLabel = (t) => TYPE_LABEL[t] || String(t || "Alert").toLowerCase().replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+
+  // --- DOM helpers ---------------------------------------------------------
+  const $ = (id) => document.getElementById(id);
+
+  // Usernames are attacker text. Control, zero-width and bidi-override
+  // characters would let "\u202Etoor" display as "root", or make two
+  // different accounts look identical, so every displayed string shows them
+  // as [U+XXXX]. Applied in el() and svg(), the only ways text reaches the page.
+  // data-* attributes keep the raw value: filters compare against the data.
+  // Tab and newline are exempt: the page's own command lists use them, and a
+  // log line can't carry either inside a username.
+  const INVISIBLE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2028\u2029\u2066-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+  const visible = (text) => String(text).replace(INVISIBLE, (c) => "[U+" + c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0") + "]");
+  const SHOWN_ATTRS = new Set(["title", "aria-label", "placeholder"]);
+
+  function el(tag, props, children) {
+    const node = document.createElement(tag);
+    if (props) {
+      for (const key of Object.keys(props)) {
+        const value = props[key];
+        if (value == null || value === false) continue;
+        if (key === "class") node.className = value;
+        else if (key === "text") node.textContent = visible(value);
+        else node.setAttribute(key, value === true ? "" : SHOWN_ATTRS.has(key) ? visible(value) : String(value));
+      }
+    }
+    if (children != null) {
+      for (const child of [].concat(children)) {
+        if (child == null || child === false) continue;
+        node.append(child instanceof Node ? child : visible(child));
+      }
+    }
+    return node;
+  }
+
+  function svg(tag, attrs, text) {
+    const node = document.createElementNS(SVG_NS, tag);
+    if (attrs) for (const key of Object.keys(attrs)) node.setAttribute(key, attrs[key]);
+    if (text != null) node.textContent = visible(text);
+    return node;
+  }
+
+  function icon(paths, size) {
+    const s = svg("svg", { width: size || 14, height: size || 14, viewBox: "0 0 24 24", fill: "none",
+      stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" });
+    for (const d of paths) s.append(svg("path", { d }));
+    return s;
+  }
+  const copyIcon = () => icon(["M9 9h10v10H9z", "M5 15V5h10"]);
+  const searchIcon = () => icon(["M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13Z", "m20 20-4.8-4.8"]);
+
+  function empty(title, detail) {
+    return el("div", { class: "empty" }, [el("strong", { text: title }), detail ? el("span", { text: detail }) : null]);
+  }
+
+  function badge(severity) {
+    return el("span", { class: "badge " + sev(severity).cls, text: severity || "UNKNOWN" });
+  }
+
+  function ipButton(ip, extraClass) {
+    return el("button", {
+      type: "button", class: "ip-link" + (extraClass ? " " + extraClass : ""),
+      "data-filter-ip": ip, title: "Show attempts from " + ip + " in the event log", text: ip,
+    });
+  }
+
+  function debounce(fn, ms) {
+    let timer = 0;
+    return (...args) => { clearTimeout(timer); timer = setTimeout(() => fn(...args), ms); };
+  }
+
+  function announce(text) {
+    const live = $("live");
+    live.textContent = "";
+    setTimeout(() => { live.textContent = visible(text); }, 30);
+  }
+
+  // reduce, not Math.max(...items): spreading passes every item as an
+  // argument, and V8 throws RangeError past about 125,000 of them.
+  const maxBy = (items, get) => items.reduce((m, x) => Math.max(m, get(x)), -Infinity);
+  const minBy = (items, get) => items.reduce((m, x) => Math.min(m, get(x)), Infinity);
+
+  // --- formatting ----------------------------------------------------------
+  const NF = new Intl.NumberFormat("en-US");
+  const num = (n) => (n == null || Number.isNaN(n) ? "—" : NF.format(n));
+  const plural = (n, one, many) => num(n) + " " + (n === 1 ? one : (many || one + "s"));
+  const pct = (part, whole) => (whole ? Math.round((part / whole) * 100) + "%" : "—");
+  // "root " must not pass for "root", nor "" for a literal "(empty)". sshd
+  // escapes non-ASCII in usernames, so these markers can't be typed by a client.
+  const userText = (u) => (u === "" ? "∅ empty" : u.replace(/^\s+|\s+$/g, (m) => "␠".repeat(m.length)));
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const pad = (n) => String(n).padStart(2, "0");
+
+  // Log times are naive server-local stamps. Parse them as UTC and format with
+  // getUTC* so the viewer's own time zone and DST never shift them.
+  function parseTime(s) {
+    const m = /^(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)$/.exec(s || "");
+    return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : NaN;
+  }
+  const dayLabel = (ms) => { const d = new Date(ms); return MONTHS[d.getUTCMonth()] + " " + d.getUTCDate(); };
+  const clock = (ms, seconds) => {
+    const d = new Date(ms);
+    return pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes()) + (seconds === false ? "" : ":" + pad(d.getUTCSeconds()));
+  };
+  const FIRST_MS = parseTime(SUMMARY.first_seen);
+  const LAST_MS = parseTime(SUMMARY.last_seen);
+  const MULTI_DAY = !Number.isNaN(FIRST_MS) && !Number.isNaN(LAST_MS) && dayLabel(FIRST_MS) !== dayLabel(LAST_MS);
+
+  function stamp(s, withDate) {
+    const ms = parseTime(s);
+    if (Number.isNaN(ms)) return s || "—";
+    return (withDate || MULTI_DAY ? dayLabel(ms) + " " : "") + clock(ms);
+  }
+  function range(a, b) {
+    const ma = parseTime(a), mb = parseTime(b);
+    if (Number.isNaN(ma) || Number.isNaN(mb)) return (a || "—") + " → " + (b || "—");
+    const sameDay = dayLabel(ma) === dayLabel(mb);
+    return stamp(a) + " → " + (sameDay ? clock(mb) : dayLabel(mb) + " " + clock(mb));
+  }
+  function duration(ms) {
+    if (!(ms >= 0)) return "";
+    const s = Math.round(ms / 1000);
+    if (s < 60) return s + "s";
+    const m = Math.floor(s / 60);
+    if (m < 60) return m + "m" + (s % 60 ? " " + (s % 60) + "s" : "");
+    const h = Math.floor(m / 60);
+    if (h < 48) return h + "h" + (m % 60 ? " " + (m % 60) + "m" : "");
+    const d = Math.floor(h / 24);
+    return d + "d" + (h % 24 ? " " + (h % 24) + "h" : "");
+  }
+  const between = (a, b) => duration(parseTime(b) - parseTime(a));
+  function bucketWord(minutes) {
+    if (minutes % 10080 === 0) return minutes === 10080 ? "week" : minutes / 10080 + " weeks";
+    if (minutes % 1440 === 0) return minutes === 1440 ? "day" : minutes / 1440 + " days";
+    if (minutes % 60 === 0) return minutes === 60 ? "hour" : minutes / 60 + " h";
+    return minutes + " min";
+  }
+  function compact(n) {
+    if (n < 10000) return NF.format(n);
+    if (n < 1e6) return Math.round(n / 1000) + "k";
+    return (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M";
+  }
+
+  // --- derived facts ------------------------------------------------------
+  const alertsByIp = new Map();
+  for (const a of ALERTS) {
+    if (!alertsByIp.has(a.ip)) alertsByIp.set(a.ip, []);
+    alertsByIp.get(a.ip).push(a);
+  }
+  const worstOf = (list) => list.reduce((best, a) => (sev(a.severity).rank > sev(best.severity).rank ? a : best), list[0]);
+  const eventsPerIp = new Map();
+  for (const e of EVENTS) eventsPerIp.set(e.ip, (eventsPerIp.get(e.ip) || 0) + 1);
+
+  // A compromise alert names its account (alert.account). The matching event
+  // row is looked up only to highlight it in the event log; alerted IPs'
+  // attempts are embedded first, so it is there unless the cap was hit.
+  const COMPROMISES = ALERTS.filter((a) => a.type === "POSSIBLE_COMPROMISE").map((a) => ({
+    alert: a,
+    login: EVENTS.find((e) => e.id === a.login_id) || null,
+  }));
+  const compromiseRows = new Set(COMPROMISES.filter((c) => c.login).map((c) => c.login));
+  const compromisedUsers = new Set(COMPROMISES.filter((c) => c.alert.account != null).map((c) => c.alert.account));
+  const worstAlert = ALERTS.length ? worstOf(ALERTS) : null;
+  const alertIps = new Set(ALERTS.map((a) => a.ip));
+
+  const VERDICT = COMPROMISES.length
+    ? { cls: "sev-crit", word: "Compromise" }
+    : ALERTS.length
+      ? { cls: sev(worstAlert.severity).cls, word: "Under attack" }
+      : SUMMARY.attempts
+        ? { cls: "sev-ok", word: "Clean" }
+        : { cls: "sev-none", word: "No data" };
+
+  // --- top bar & verdict ----------------------------------------------------
+  function renderTopbar() {
+    const root = document.documentElement.style;
+    const tone = VERDICT.cls.replace("sev-", "");
+    root.setProperty("--verdict", "var(--" + tone + ")");
+    root.setProperty("--verdict-ink", "var(--" + tone + "-ink)");
+    root.setProperty("--verdict-tint", "var(--" + tone + "-tint)");
+    root.setProperty("--verdict-line", "var(--" + tone + "-line)");
+    $("verdict-pill").textContent = VERDICT.word;
+    $("verdict-pill").setAttribute("aria-label", "Verdict: " + VERDICT.word);
+    document.title = VERDICT.word + " · Failed Login Detector";
+    const generated = "generated " + (DATA.generated_at || "—");
+    $("run-meta").textContent = Number.isNaN(FIRST_MS)
+      ? generated
+      : "log " + dayLabel(FIRST_MS) + " " + clock(FIRST_MS, false) + " → " +
+        (MULTI_DAY ? dayLabel(LAST_MS) + " " : "") + clock(LAST_MS, false) + " · " + generated;
+  }
+
+  function fact(label, value, note) {
+    return el("div", { class: "fact" }, [el("dt", { text: label }), el("dd", null, [value, note ? el("small", { text: note }) : null])]);
+  }
+
+  function renderVerdict() {
+    const host = $("verdict");
+    host.classList.add(VERDICT.cls);
+    const kicker = el("div", { class: "hero-kicker" });
+    const parts = [kicker];
+
+    if (COMPROMISES.length) {
+      const first = COMPROMISES[0];
+      const a = first.alert;
+      kicker.append(badge("CRITICAL"), el("span", { class: "kicker-word", text: COMPROMISES.length === 1 ? "Possible compromise" : COMPROMISES.length + " possible compromises" }),
+        el("span", { text: "a successful login after an attack burst" }));
+      const user = a.account;
+      const title = el("h1", { class: "hero-title", id: "verdict-title" });
+      if (user != null) title.append(el("code", { text: a.ip }), " got in as ", el("code", { text: userText(user) }));
+      else title.append(el("code", { text: a.ip }), " logged in after an attack");
+      parts.push(title);
+      parts.push(el("p", { class: "hero-lede" }, user != null
+        ? ["Block the IP, then treat ", el("code", { text: userText(user) }), " as compromised: rotate its credentials and review what that session did."]
+        : [a.details]));
+      const target = USERNAMES.find((u) => u.username === user);
+      const facts = el("dl", { class: "facts" }, [
+        fact("Account", user != null ? userText(user) : "see details", target ? plural(target.failed, "failure") + " on it from " + plural(target.ips, "IP") : null),
+        fact("Source IP", a.ip, plural((alertsByIp.get(a.ip) || []).length, "alert")),
+        fact("Accepted at", stamp(a.last_seen, true), a.account_method ? a.account_method + " login" : null),
+        fact("Failures before", num(a.failed_count), "from " + stamp(a.first_seen) + ", " + between(a.first_seen, a.last_seen) + " earlier"),
+      ]);
+      parts.push(facts);
+      // The IP's real total, not what the page embeds: the partial note in
+      // the event log explains any gap.
+      const ipRow = IPS.find((r) => r.ip === a.ip);
+      const n = ipRow ? ipRow.total : eventsPerIp.get(a.ip) || 0;
+      // The login can sit thousands of rows into this IP's attempts; this
+      // button goes straight to it (IP + Successful).
+      const toLogin = el("button", { type: "button", class: "btn", text: "Show the login" });
+      toLogin.addEventListener("click", () => applyLogFilter({ ip: a.ip, user: null, status: "SUCCESS", text: "" }, true));
+      parts.push(el("div", { class: "hero-actions" }, [
+        commandBlock(a.block_command, "Block command for " + a.ip),
+        a.kill_command ? commandBlock(a.kill_command, "End live sessions from " + a.ip) : null,
+        el("button", { type: "button", class: "btn btn-primary", "data-filter-ip": a.ip, text: "Show " + plural(n, "attempt") + " from this IP" }),
+        toLogin,
+      ]));
+      if (COMPROMISES.length > 1) {
+        const list = el("ul", { class: "comp-list" });
+        for (const c of COMPROMISES.slice(1)) {
+          list.append(el("li", null, [
+            badge("CRITICAL"),
+            ipButton(c.alert.ip),
+            el("span", null, ["as ", el("span", { class: "mono", text: c.alert.account != null ? userText(c.alert.account) : "?" })]),
+            el("span", { class: "dim mono", text: stamp(c.alert.last_seen, true) }),
+            el("span", { class: "dim", text: "after " + plural(c.alert.failed_count, "failure") }),
+          ]));
+        }
+        parts.push(el("div", { class: "more-comp" }, [el("h3", { text: "Also compromised" }), list]));
+      }
+    } else if (ALERTS.length) {
+      const ips = alertIps.size;
+      kicker.append(badge(worstAlert.severity), el("span", { class: "kicker-word", text: "Under attack" }), el("span", { text: "no successful login followed an attack burst" }));
+      parts.push(el("h1", { class: "hero-title", id: "verdict-title", text: plural(ALERTS.length, "alert") + " from " + plural(ips, "IP") + ", nobody got in" }));
+      parts.push(el("p", { class: "hero-lede" }, [
+        "Worst: ", typeLabel(worstAlert.type).toLowerCase(), " from ", el("code", { text: worstAlert.ip }), ", ", worstAlert.details, ".",
+      ]));
+      parts.push(el("dl", { class: "facts" }, [
+        fact("Alerting IPs", num(ips), "of " + plural(SUMMARY.ips, "source")),
+        fact("Failed attempts", num(SUMMARY.failed), pct(SUMMARY.failed, SUMMARY.attempts) + " of all attempts"),
+        fact("Invalid users tried", num(SUMMARY.invalid_user), "accounts that do not exist"),
+        fact("First alert", stamp(ALERTS.map((a) => a.first_seen).sort()[0], true)),
+      ]));
+      parts.push(el("div", { class: "hero-actions" }, [
+        el("button", { type: "button", class: "btn btn-primary", "data-filter-ip": worstAlert.ip, text: "Show attempts from " + worstAlert.ip }),
+        el("a", { class: "btn", href: "#alerts", text: "Review all alerts" }),
+      ]));
+    } else if (SUMMARY.attempts) {
+      kicker.append(el("span", { class: "badge sev-ok", text: "Clean" }), el("span", { class: "kicker-word", text: "No attacks detected" }));
+      parts.push(el("h1", { class: "hero-title", id: "verdict-title", text: "Nothing crossed a detection threshold" }));
+      parts.push(el("p", { class: "hero-lede", text: plural(SUMMARY.attempts, "login attempt") + " from " + plural(SUMMARY.ips, "IP") +
+        ". No IP reached " + TH.failed_login + " failures within " + TH.window_minutes + " minutes." }));
+    } else {
+      kicker.append(el("span", { class: "badge sev-none", text: "No data" }));
+      parts.push(el("h1", { class: "hero-title", id: "verdict-title", text: "No login attempts in this log" }));
+      const detail = SOURCE.lines == null
+        ? "Parse statistics were not recorded for this run."
+        : plural(SOURCE.lines, "line") + " read, " + num(SOURCE.parsed) + " parsed, " + num(SOURCE.skipped) + " skipped. Check that the file is an sshd auth log.";
+      parts.push(el("p", { class: "hero-lede" }, SOURCE.path ? [el("code", { text: SOURCE.path }), ": ", detail] : [detail]));
+    }
+    host.replaceChildren(...parts);
+  }
+
+  // --- copy ---------------------------------------------------------------
+  function selectText(node) {
+    const sel = window.getSelection();
+    const r = document.createRange();
+    r.selectNodeContents(node);
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+
+  // navigator.clipboard needs a secure context and may be refused on file://.
+  // Fall back to a selection + execCommand, and if that fails too, leave the
+  // text selected and tell the reader which keys to press.
+  async function copyFrom(button, codeNode) {
+    const text = codeNode.textContent;
+    let copied = false;
+    if (navigator.clipboard && window.isSecureContext) {
+      try { await navigator.clipboard.writeText(text); copied = true; } catch (err) { copied = false; }
+    }
+    if (!copied) {
+      selectText(codeNode);
+      try { copied = document.execCommand("copy"); } catch (err) { copied = false; }
+    }
+    const label = button.querySelector("span");
+    const original = button.getAttribute("data-label");
+    clearTimeout(button._reset);
+    if (copied) {
+      button.setAttribute("data-state", "ok");
+      label.textContent = "Copied";
+      announce("Copied to clipboard: " + text);
+    } else {
+      selectText(codeNode);
+      button.setAttribute("data-state", "manual");
+      label.textContent = IS_MAC ? "Press ⌘C" : "Press Ctrl+C";
+      announce("Text selected. Press " + (IS_MAC ? "Command C" : "Control C") + " to copy.");
+    }
+    button._reset = setTimeout(() => { button.removeAttribute("data-state"); label.textContent = original; }, copied ? 1800 : 4000);
+  }
+
+  function commandBlock(text, ariaLabel, buttonText) {
+    const code = el("code", { text });
+    const lines = text.split("\n").length;
+    const pre = el("pre", { tabindex: "0", "aria-label": ariaLabel }, [code]);
+    const label = buttonText || "Copy";
+    const button = el("button", { type: "button", class: "btn", "data-label": label, "aria-label": label + ": " + ariaLabel }, [copyIcon(), el("span", { text: label })]);
+    button.addEventListener("click", () => copyFrom(button, code));
+    return el("div", { class: "cmd" + (lines > 1 ? " multi" : "") }, [pre, button]);
+  }
+
+  function renderResponse() {
+    const cmds = DATA.block_commands || [];
+    $("response-count").textContent = cmds.length ? plural(cmds.length, "IP") : "";
+    const body = $("response-body");
+    if (!cmds.length) {
+      body.replaceChildren(empty("Nothing to block", ALERTS.length ? "" : "No IP crossed an alert threshold."));
+      return;
+    }
+    body.replaceChildren(
+      el("p", { class: "note", text: "Every alerting IP, most severe first. Run as root on the host." }),
+      commandBlock(cmds.join("\n"), "Block commands for all " + plural(cmds.length, "alerting IP"), "Copy all " + cmds.length),
+      el("p", { class: "note" }, ["Rules apply until reboot. Persist them with ", el("code", { text: "netfilter-persistent save" }), " (or ", el("code", { text: "iptables-save > /etc/iptables/rules.v4" }), " and ", el("code", { text: "ip6tables-save > /etc/iptables/rules.v6" }), ")."]),
+    );
+  }
+
+  // --- KPIs & run strip -------------------------------------------------------
+  function renderKpis() {
+    const s = SUMMARY;
+    const bySev = {};
+    for (const a of ALERTS) bySev[a.severity] = (bySev[a.severity] || 0) + 1;
+    const sevText = Object.keys(SEVERITY).filter((k) => bySev[k]).map((k) => bySev[k] + " " + k.toLowerCase()).join(" · ");
+    const spanMs = LAST_MS - FIRST_MS;
+    const tiles = [
+      { label: "Attempts", value: s.attempts, sub: s.attempts ? "over " + (duration(spanMs) || "0s") : "none recorded" },
+      { label: "Failed", value: s.failed, sub: s.attempts ? pct(s.failed, s.attempts) + " of attempts" : "—" },
+      { label: "Successful", value: s.success, sub: COMPROMISES.length ? plural(COMPROMISES.length, "after an attack", "after attacks") : "logins accepted",
+        cls: COMPROMISES.length ? "sev-crit" : null },
+      { label: "Invalid user", value: s.invalid_user, sub: "attempts on nonexistent accounts" },
+      { label: "Alerts", value: s.alerts, sub: sevText || "none raised", cls: worstAlert ? sev(worstAlert.severity).cls : null },
+      { label: "Source IPs", value: s.ips, sub: s.flagged_ips ? num(s.flagged_ips) + " flagged" : "none flagged", cls: null },
+    ];
+    $("kpis").replaceChildren(...tiles.map((t) => el("div", { class: "kpi" + (t.cls ? " " + t.cls : "") }, [
+      el("div", { class: "kpi-label", text: t.label }),
+      el("div", { class: "kpi-value", text: num(t.value || 0) }),
+      el("div", { class: "kpi-sub" + (t.cls ? " sev-ink" : ""), text: t.sub }),
+    ])));
+
+    const notRecorded = (v) => (v == null ? "not recorded" : num(v));
+    const item = (label, value, cls) => el("div", { class: cls || null }, [el("dt", { text: label }), el("dd", { text: value })]);
+    $("runstrip").replaceChildren(
+      item("Source", SOURCE.path || "not recorded"),
+      item("Lines", notRecorded(SOURCE.lines)),
+      item("Parsed", notRecorded(SOURCE.parsed)),
+      item("Skipped", notRecorded(SOURCE.skipped)),
+      item("Rules", "alert at ≥" + TH.failed_login + " failures in " + TH.window_minutes + " min · stuffing at ≥" +
+        TH.unique_usernames + " usernames · compromise = success ≤" + TH.lookback_days + " d after a burst", "rules"),
+    );
+  }
+
+  // --- activity chart -----------------------------------------------------------
+  function niceStep(raw) {
+    const pow = Math.pow(10, Math.floor(Math.log10(raw)));
+    const f = raw / pow;
+    return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * pow;
+  }
+
+  // Rounded data-end, square at the baseline.
+  function barPath(x, y, w, h, r) {
+    r = Math.max(0, Math.min(r, w / 2, h));
+    return "M" + x + "," + (y + h) + "V" + (y + r) + "Q" + x + "," + y + " " + (x + r) + "," + y +
+      "H" + (x + w - r) + "Q" + (x + w) + "," + y + " " + (x + w) + "," + (y + r) + "V" + (y + h) + "Z";
+  }
+
+  const TICK_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440, 2880, 10080, 20160, 40320];
+
+  function renderChart() {
+    const host = $("chart");
+    const buckets = TIMELINE.buckets || [];
+    if (!buckets.length || !TIMELINE.bucket_minutes) {
+      $("chart-top").hidden = true;
+      $("chart-table").hidden = true;
+      host.replaceChildren(empty("No activity to chart", "The log holds no login attempts."));
+      return;
+    }
+    const bucketMin = TIMELINE.bucket_minutes;
+    const bucketMs = bucketMin * 60000;
+    const starts = buckets.map((b) => parseTime(b.start));
+    const t0 = starts[0];
+    const t1 = starts[starts.length - 1] + bucketMs;
+    const totals = buckets.map((b) => b.failed + b.success);
+    const peak = totals.indexOf(maxBy(totals, (v) => v));
+    const unit = bucketWord(bucketMin);
+
+    $("activity-meta").textContent = plural(buckets.length, "bucket") + " of " + unit;
+    $("chart-unit").textContent = "Login attempts per " + unit + " (count)";
+    const endLabel = (dayLabel(t0) === dayLabel(t1 - 1) ? "" : dayLabel(t1) + " ") + clock(t1, false);
+    $("chart-caption").textContent = "X axis: log time, " + dayLabel(t0) + " " + clock(t0, false) + " → " + endLabel +
+      ". Quiet buckets stay in as gaps, so silence looks like silence. Shaded bands are alert windows (first to last attempt of each alert).";
+
+    const windows = ALERTS.map((a) => ({ a, s: parseTime(a.first_seen), e: parseTime(a.last_seen) }))
+      .filter((w) => !Number.isNaN(w.s) && !Number.isNaN(w.e))
+      .sort((p, q) => sev(p.a.severity).rank - sev(q.a.severity).rank);   // worst drawn last, on top
+    // One lane per attacking IP: its alert windows share the row, the label names the worst severity.
+    const byIp = new Map();
+    for (const w of windows) {
+      if (!byIp.has(w.a.ip)) byIp.set(w.a.ip, []);
+      byIp.get(w.a.ip).push(w);
+    }
+    const ipLanes = [...byIp.entries()].map(([ip, list]) => ({
+      ip, list,
+      s: minBy(list, (w) => w.s),
+      e: maxBy(list, (w) => w.e),
+      worst: worstOf(list.map((w) => w.a)),
+    })).sort((p, q) => p.s - q.s);
+
+    function bucketRange(i) {
+      const s = starts[i], e = s + bucketMs;
+      if (bucketMin >= 1440) return bucketMin === 1440 ? dayLabel(s) : dayLabel(s) + " – " + dayLabel(e - 1);
+      return dayLabel(s) + "  " + clock(s, false) + "–" + clock(e, false);
+    }
+    const activeWindows = (i) => windows.filter((w) => w.s < starts[i] + bucketMs && w.e >= starts[i]);
+
+    const svgLabel = "Login attempts over time in " + unit + " buckets. Peak " + plural(totals[peak], "attempt") + " at " + bucketRange(peak) +
+      ". " + plural(windows.length, "alert window") + " marked.";
+
+    const tip = el("div", { class: "tip", hidden: true });
+    host.setAttribute("tabindex", "0");
+    host.setAttribute("role", "group");
+    host.setAttribute("aria-label", svgLabel + " Use the left and right arrow keys to read each bucket.");
+    let geom = null;
+    let active = -1;
+
+    function tipRow(cls, value, label) {
+      return el("div", { class: "tip-row" }, [el("span", { class: "key " + cls }), el("strong", { text: num(value) }), el("span", { text: label })]);
+    }
+    function alertLine(w) {
+      return el("div", { class: "tip-alert" }, [badge(w.a.severity), el("span", { class: "mono", text: w.a.ip }), el("span", { class: "dim", text: TYPE_SHORT[w.a.type] || typeLabel(w.a.type) })]);
+    }
+    function place(x, y) {
+      tip.hidden = false;
+      const W = host.clientWidth;
+      const tw = tip.offsetWidth, th = tip.offsetHeight;
+      let left = x + 12;
+      if (left + tw > W - 4) left = Math.max(4, x - tw - 12);
+      let top = y - th - 10;
+      if (top < -6) top = y + 14;
+      tip.style.left = left + "px";
+      tip.style.top = top + "px";
+    }
+    function showBucket(i, x, y) {
+      active = i;
+      const b = buckets[i];
+      const list = activeWindows(i);
+      const rows = [el("div", { class: "tip-title", text: bucketRange(i) }), tipRow("key-failed", b.failed, "failed"), tipRow("key-success", b.success, "successful")];
+      if (list.length) {
+        rows.push(el("div", { class: "tip-sep" }));
+        rows.push(...list.slice(0, 4).map(alertLine));
+        if (list.length > 4) rows.push(el("div", { class: "dim", text: "+" + (list.length - 4) + " more alert windows" }));
+      }
+      tip.replaceChildren(...rows);
+      geom.hover.setAttribute("x", geom.slotX(i));
+      geom.hover.setAttribute("visibility", "visible");
+      place(x == null ? geom.slotX(i) + geom.bw / 2 : x, y == null ? geom.barTop(i) : y);
+    }
+    function showLane(lane, x, y) {
+      const rows = [el("div", { class: "tip-title", text: lane.ip })];
+      for (const w of lane.list.slice().reverse()) {
+        rows.push(alertLine(w), el("div", { class: "dim mono", text: range(w.a.first_seen, w.a.last_seen) + " · " + plural(w.a.failed_count, "failure") }));
+      }
+      rows.push(el("div", { class: "tip-sep" }), el("div", { class: "dim", text: "Click to filter the event log to this IP" }));
+      tip.replaceChildren(...rows);
+      geom.hover.setAttribute("visibility", "hidden");
+      place(x, y);
+    }
+    function hide() {
+      tip.hidden = true;
+      if (geom) geom.hover.setAttribute("visibility", "hidden");
+    }
+
+    function draw() {
+      const W = Math.max(260, host.clientWidth);
+      const narrow = W < 560;
+      const M = { l: 44, r: 10, b: 40 };
+      const plotW = W - M.l - M.r;
+      const X = (t) => M.l + ((t - t0) / (t1 - t0)) * plotW;
+      const n = buckets.length;
+      const bw = plotW / n;
+
+      // Alert rows above the plot, one per IP, packed greedily into lanes. The
+      // label is part of each footprint, so labels never overlap, and every
+      // labelled row starts with its severity as text (never color alone).
+      // Past MAX_LANES the remaining IPs share one overflow row, captioned
+      // with their count per severity.
+      const MAX_LANES = 6, LANE_H = 17, CHAR_W = 6.6;
+      const maxChars = Math.max(12, Math.floor((W - M.l - M.r) / CHAR_W));
+      const lanes = [];
+      const overflow = [];
+      const items = [];
+      for (const g of ipLanes) {
+        const x1 = X(g.s), x2 = Math.max(X(g.e), x1 + 4);
+        // Cut after visible(): one control character becomes 8 shown ones.
+        const head = sev(g.worst.severity).short + " ";
+        const ip = visible(g.ip);
+        const room = maxChars - head.length;
+        const text = head + (ip.length > room ? ip.slice(0, room - 1) + "…" : ip);
+        const tw = text.length * CHAR_W;
+        let labelX = x2 + 5, anchor = "start";
+        if (labelX + tw > W - M.r) { labelX = x1 - 5; anchor = "end"; }
+        if (anchor === "end" && labelX - tw < M.l) { labelX = M.l; anchor = "start"; }   // neither side: pin left
+        const footStart = Math.min(x1, anchor === "end" ? labelX - tw : labelX);
+        const footEnd = Math.max(x2, anchor === "start" ? labelX + tw : x2);
+        let lane = lanes.findIndex((end) => end + 10 <= footStart);
+        if (lane < 0 && lanes.length < MAX_LANES) { lanes.push(-Infinity); lane = lanes.length - 1; }
+        if (lane < 0) { overflow.push({ g, x1, x2 }); continue; }
+        lanes[lane] = footEnd;
+        items.push({ g, x1, x2, lane, text, labelX, anchor, footStart, footEnd });
+      }
+      let overflowCaption = "";
+      if (overflow.length) {
+        const bySev = new Map();
+        for (const o of overflow) { const k = sev(o.g.worst.severity).short; bySev.set(k, (bySev.get(k) || 0) + 1); }
+        overflowCaption = "+" + plural(overflow.length, "more alert IP") + ": " +
+          [...bySev.entries()].map(([k, n]) => n + " " + k).join(", ");
+        if (overflowCaption.length > maxChars) overflowCaption = overflowCaption.slice(0, maxChars - 1) + "…";
+        lanes.push(-Infinity, -Infinity);   // caption row, then the shared segment row
+      }
+      const lanesH = lanes.length ? lanes.length * LANE_H + 6 : 0;
+      const plotH = narrow ? 150 : 200;
+      const top = lanesH + 10;
+      const base = top + plotH;
+      const H = base + M.b;
+
+      const maxTotal = Math.max(1, maxBy(totals, (v) => v));
+      const step = Math.max(1, niceStep(maxTotal / (narrow ? 3 : 4)));
+      const yMax = Math.ceil(maxTotal / step) * step;
+      const Y = (v) => base - (v / yMax) * plotH;
+
+      const root = svg("svg", { width: W, height: H, viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": svgLabel });
+      const gGrid = svg("g"), gBands = svg("g"), gBars = svg("g"), gAxis = svg("g"), gLanes = svg("g");
+
+      for (let v = 0; v <= yMax; v += step) {
+        const y = Math.round(Y(v)) + 0.5;
+        gGrid.append(svg("line", { class: v === 0 ? "baseline" : "gridline", x1: M.l, x2: W - M.r, y1: y, y2: y }));
+        gAxis.append(svg("text", { class: "tick-label", x: M.l - 8, y: y + 4, "text-anchor": "end" }, compact(v)));
+      }
+
+      for (const w of windows) {
+        const x1 = X(w.s), x2 = Math.max(X(w.e), x1 + 4);
+        const band = svg("g", { class: sev(w.a.severity).cls });
+        band.append(svg("rect", { class: "band", x: x1, y: top, width: x2 - x1, height: plotH }));
+        band.append(svg("line", { class: "band-edge", x1: Math.round(x1) + 0.5, x2: Math.round(x1) + 0.5, y1: top, y2: base }));
+        gBands.append(band);
+      }
+
+      for (const it of items) {
+        const ly = 4 + it.lane * LANE_H;
+        const row = svg("g");
+        for (const w of it.g.list) {
+          const x1 = X(w.s), x2 = Math.max(X(w.e), x1 + 4);
+          row.append(svg("rect", { class: "lane-seg " + sev(w.a.severity).cls, x: x1, y: ly + 5, width: x2 - x1, height: 5, rx: 2 }));
+        }
+        if (it.text) row.append(svg("text", { class: "lane-label", x: it.labelX, y: ly + 11, "text-anchor": it.anchor }, it.text));
+        const hit = svg("rect", { class: "lane-hit", x: it.footStart - 3, y: ly, width: it.footEnd - it.footStart + 6, height: LANE_H });
+        hit.addEventListener("pointerenter", (ev) => { const r = host.getBoundingClientRect(); showLane(it.g, ev.clientX - r.left, ev.clientY - r.top); });
+        hit.addEventListener("pointermove", (ev) => { const r = host.getBoundingClientRect(); place(ev.clientX - r.left, ev.clientY - r.top); });
+        hit.addEventListener("pointerleave", hide);
+        hit.setAttribute("tabindex", "0");
+        hit.setAttribute("role", "button");
+        hit.setAttribute("aria-label", visible("Show attempts from " + it.g.ip + " in the event log (" + sev(it.g.worst.severity).short + " alert)"));
+        const pick = () => applyLogFilter({ ip: it.g.ip, user: null, status: "ALL", text: "" }, true);
+        hit.addEventListener("click", pick);
+        hit.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pick(); }
+        });
+        hit.addEventListener("focus", () => { const r = host.getBoundingClientRect(), b = hit.getBoundingClientRect(); showLane(it.g, b.right - r.left, b.top - r.top); });
+        hit.addEventListener("blur", hide);
+        row.append(hit);
+        gLanes.append(row);
+      }
+      if (overflow.length) {
+        const capY = 4 + (lanes.length - 2) * LANE_H;
+        gLanes.append(svg("text", { class: "lane-label", x: M.l, y: capY + 11 }, overflowCaption));
+        const row = svg("g");
+        for (const o of overflow) {
+          for (const w of o.g.list) {
+            const x1 = X(w.s), x2 = Math.max(X(w.e), x1 + 4);
+            row.append(svg("rect", { class: "lane-seg " + sev(w.a.severity).cls, x: x1, y: capY + LANE_H + 5, width: x2 - x1, height: 5, rx: 2 }));
+          }
+        }
+        gLanes.append(row);
+      }
+
+      // Bars: <=24px wide, 2px surface gap between neighbours and between the stacked segments.
+      const gap = bw >= 6 ? 2 : bw >= 3 ? 1 : 0;
+      const barW = Math.min(24, Math.max(1, bw - gap));
+      const slotX = (i) => M.l + i * bw;
+      const barTop = (i) => Y(totals[i]);
+      for (let i = 0; i < n; i++) {
+        const { failed, success } = buckets[i];
+        if (!failed && !success) continue;
+        const x = slotX(i) + (bw - barW) / 2;
+        const hf = failed ? Math.max(1, (failed / yMax) * plotH) : 0;
+        const hs = success ? Math.max(1, (success / yMax) * plotH) : 0;
+        if (failed) gBars.append(svg("path", { class: "bar-failed", d: barPath(x, base - hf, barW, hf, success ? 0 : 4) }));
+        if (success) {
+          const segGap = failed && hs > 3 ? 2 : 0;
+          gBars.append(svg("path", { class: "bar-success", d: barPath(x, base - hf - hs, barW, hs - segGap, 4) }));
+        }
+      }
+
+      // Time axis: the first step that leaves room for a label, aligned to clock boundaries.
+      const minutesSpan = (t1 - t0) / 60000;
+      const minGap = narrow ? 58 : 72;
+      const tickMin = TICK_STEPS.find((m) => (m / minutesSpan) * plotW >= minGap) || TICK_STEPS[TICK_STEPS.length - 1];
+      const tickMs = tickMin * 60000;
+      let firstLabel = true;
+      for (let t = Math.ceil(t0 / tickMs) * tickMs; t <= t1; t += tickMs) {
+        const x = Math.round(X(t)) + 0.5;
+        gAxis.append(svg("line", { class: "tick", x1: x, x2: x, y1: base, y2: base + 4 }));
+        if (x > W - 18) continue;
+        const midnight = t % 86400000 === 0;
+        if (tickMin >= 1440) {
+          gAxis.append(svg("text", { class: "tick-label", x, y: base + 17, "text-anchor": "middle" }, dayLabel(t)));
+        } else {
+          gAxis.append(svg("text", { class: "tick-label", x, y: base + 17, "text-anchor": "middle" }, clock(t, false)));
+          if (midnight || firstLabel) gAxis.append(svg("text", { class: "tick-label day", x, y: base + 31, "text-anchor": "middle" }, dayLabel(t)));
+        }
+        firstLabel = false;
+      }
+
+      const hover = svg("rect", { class: "hover-col", x: 0, y: top, width: bw, height: plotH, visibility: "hidden" });
+      const overlay = svg("rect", { class: "overlay", x: M.l, y: top, width: plotW, height: plotH + 4 });
+      const pick = (ev) => {
+        const r = host.getBoundingClientRect();
+        const x = ev.clientX - r.left, y = ev.clientY - r.top;
+        const i = Math.min(n - 1, Math.max(0, Math.floor((x - M.l) / bw)));
+        showBucket(i, x, y);
+      };
+      overlay.addEventListener("pointermove", pick);
+      overlay.addEventListener("pointerdown", pick);
+      overlay.addEventListener("pointerleave", hide);
+
+      root.append(gGrid, gBands, hover, gBars, gAxis, gLanes, overlay);
+      geom = { bw, slotX, barTop, hover };
+      host.replaceChildren(root, tip);
+      if (!tip.hidden && active >= 0) showBucket(active);
+    }
+
+    host.addEventListener("keydown", (ev) => {
+      const keys = { ArrowLeft: -1, ArrowRight: 1, Home: -Infinity, End: Infinity };
+      if (!(ev.key in keys)) { if (ev.key === "Escape") hide(); return; }
+      ev.preventDefault();
+      const n = buckets.length;
+      const start = active < 0 ? peak : active;
+      const step = keys[ev.key];
+      const i = step === -Infinity ? 0 : step === Infinity ? n - 1 : Math.min(n - 1, Math.max(0, start + step));
+      showBucket(i);
+      const b = buckets[i];
+      const w = activeWindows(i).length;
+      announce(bucketRange(i) + ": " + plural(b.failed, "failed attempt") + ", " + num(b.success) + " successful" + (w ? ", " + plural(w, "alert window") : ""));
+    });
+    host.addEventListener("focus", () => { if (active < 0) active = peak; showBucket(active); });
+    host.addEventListener("blur", hide);
+
+    draw();
+    let lastW = host.clientWidth;
+    if ("ResizeObserver" in window) {
+      new ResizeObserver(debounce(() => {
+        if (host.clientWidth !== lastW) { lastW = host.clientWidth; draw(); }
+      }, 60)).observe(host);
+    }
+
+    // Table twin of the chart: every value without hovering.
+    const tbody = el("tbody");
+    buckets.forEach((b, i) => {
+      tbody.append(el("tr", null, [
+        el("td", { class: "mono", text: bucketRange(i) }),
+        el("td", { class: "num", text: num(b.failed) }),
+        el("td", { class: "num", text: num(b.success) }),
+        el("td", { class: "dim", text: activeWindows(i).map((w) => sev(w.a.severity).short + " " + w.a.ip).join(", ") }),
+      ]));
+    });
+    $("chart-table").append(el("div", { class: "table-wrap" }, [el("table", null, [
+      el("thead", null, [el("tr", null, [
+        el("th", { scope: "col", text: "Bucket" }), el("th", { scope: "col", class: "num", text: "Failed" }),
+        el("th", { scope: "col", class: "num", text: "Successful" }), el("th", { scope: "col", text: "Alert windows" }),
+      ])]),
+      tbody,
+    ])]));
+  }
+
+  // --- alerts ------------------------------------------------------------------
+  function renderAlerts() {
+    const body = $("alerts-body");
+    $("alerts-count").textContent = ALERTS.length ? num(ALERTS.length) : "";
+    if (!ALERTS.length) {
+      $("alerts-meta").textContent = "";
+      body.replaceChildren(empty("No alerts", SUMMARY.attempts
+        ? "No IP reached " + TH.failed_login + " failures within " + TH.window_minutes + " minutes, and no login followed an attack."
+        : "There were no login attempts to analyse."));
+      return;
+    }
+    $("alerts-meta").textContent = "compromises first, then by severity";
+    const USERS_SHOWN = 8;
+    const list = el("ol", { class: "alert-list" });
+    const ordered = ALERTS.filter((a) => a.type === "POSSIBLE_COMPROMISE").concat(ALERTS.filter((a) => a.type !== "POSSIBLE_COMPROMISE"));
+    for (const a of ordered) {
+      const s = sev(a.severity);
+      const chips = el("div", { class: "chips" });
+      const addChips = (users) => { for (const u of users) chips.append(el("span", { class: "chip", title: u, text: userText(u) })); };
+      addChips(a.usernames.slice(0, USERS_SHOWN));
+      if (a.usernames.length > USERS_SHOWN) {
+        const more = el("button", { type: "button", class: "chip chip-more", text: "+" + (a.usernames.length - USERS_SHOWN) + " more" });
+        more.addEventListener("click", () => { more.remove(); addChips(a.usernames.slice(USERS_SHOWN)); });
+        chips.append(more);
+      }
+      list.append(el("li", { class: "alert " + s.cls }, [
+        el("div", { class: "alert-top" }, [
+          badge(a.severity),
+          el("span", { class: "alert-type", text: typeLabel(a.type) }),
+          ipButton(a.ip, "alert-ip"),
+          el("span", { class: "alert-count", text: plural(a.failed_count, "failure") }),
+        ]),
+        el("dl", { class: "alert-grid" }, [
+          el("dt", { text: "Window" }),
+          el("dd", { class: "mono", text: range(a.first_seen, a.last_seen) + "  (" + (between(a.first_seen, a.last_seen) || "0s") + ")" }),
+          el("dt", { text: "Accounts " + "(" + a.usernames.length + ")" }),
+          el("dd", null, [a.usernames.length ? chips : el("span", { class: "dim", text: "none recorded" })]),
+          el("dt", { text: "Details" }),
+          el("dd", { text: a.details || "—" }),
+        ]),
+        commandBlock(a.block_command, "Block command for " + a.ip),
+      ]));
+    }
+    body.replaceChildren(list);
+  }
+
+  // --- accounts ----------------------------------------------------------------
+  function renderAccounts() {
+    const body = $("accounts-body");
+    if (!USERNAMES.length) {
+      body.replaceChildren(empty("No targeted accounts", "No failed attempts were recorded."));
+      return;
+    }
+    const max = maxBy(USERNAMES, (u) => u.failed);
+    const list = el("ul", { class: "acct-list" });
+    for (const u of USERNAMES) {
+      const name = el("div", { class: "acct-name" }, [
+        el("button", { type: "button", class: "ip-link", "data-filter-user": u.username, title: "Show attempts on " + userText(u.username) + " in the event log", text: userText(u.username) }),
+        compromisedUsers.has(u.username) ? el("span", { class: "tag sev-crit", text: "compromised" }) : null,
+        u.invalid ? el("span", { class: "tag", title: "sshd reported this account does not exist", text: "nonexistent" }) : null,
+      ]);
+      const nums = el("div", { class: "acct-nums" }, [
+        el("b", { text: num(u.failed) }), " failed · ", plural(u.ips, "IP"),
+        u.success ? " · " + num(u.success) + " ok" : null,
+      ]);
+      const bar = el("div", { class: "acct-bar", "aria-hidden": "true" }, [el("span")]);
+      bar.firstChild.style.width = Math.max(2, (u.failed / max) * 100) + "%";
+      list.append(el("li", { class: "acct" }, [name, nums, bar]));
+    }
+    body.replaceChildren(list);
+  }
+
+  // --- source IPs table ---------------------------------------------------------
+  const ipKey = (ip) => {
+    const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(ip);
+    return v4 ? "4" + v4.slice(1).map((o) => o.padStart(3, "0")).join(".") : "6" + ip;
+  };
+  const ipRank = new Map(IPS.map((r) => {
+    const list = alertsByIp.get(r.ip) || [];
+    // A compromise outranks every other alert of the same severity.
+    const compromised = list.some((a) => a.type === "POSSIBLE_COMPROMISE") ? 1 : 0;
+    return [r.ip, list.length ? sev(worstOf(list).severity).rank * 2 + compromised : 0];
+  }));
+  const IP_COLUMNS = [
+    { key: "ip", label: "IP", get: (r) => ipKey(r.ip), dir: 1 },
+    { key: "alerts", label: "Alerts", get: (r) => ipRank.get(r.ip) * 1e9 + r.failed, dir: -1 },
+    { key: "total", label: "Attempts", num: true, get: (r) => r.total, dir: -1 },
+    { key: "failed", label: "Failed", num: true, get: (r) => r.failed, dir: -1 },
+    { key: "success", label: "Successful", num: true, get: (r) => r.success, dir: -1 },
+    { key: "usernames", label: "Users", num: true, get: (r) => r.usernames, dir: -1 },
+    { key: "mix", label: "Failed / successful", get: null },
+    { key: "last_seen", label: "Last seen", get: (r) => r.last_seen || "", dir: -1 },
+  ];
+  const ipState = { key: "alerts", dir: -1, limit: IP_PAGE };
+
+  function renderIps() {
+    const body = $("ips-body");
+    $("ips-count").textContent = !IPS.length ? "" : DATA.ips_truncated
+      ? num(IPS.length) + " of " + num(DATA.ips_total) : num(IPS.length);
+    if (!IPS.length) {
+      body.replaceChildren(empty("No source IPs", "No login attempts were recorded."));
+      return;
+    }
+    const maxTotal = maxBy(IPS, (r) => r.total);
+    const headRow = el("tr");
+    for (const col of IP_COLUMNS) {
+      const th = el("th", { scope: "col", class: col.num ? "num" : null });
+      if (col.get) {
+        const activeCol = ipState.key === col.key;
+        th.setAttribute("aria-sort", activeCol ? (ipState.dir > 0 ? "ascending" : "descending") : "none");
+        const btn = el("button", { type: "button", class: "sort" }, [
+          el("span", { text: col.label }),
+          el("span", { class: "sort-ind", "aria-hidden": "true", text: activeCol ? (ipState.dir > 0 ? "▲" : "▼") : "↕" }),
+        ]);
+        btn.addEventListener("click", () => {
+          if (ipState.key === col.key) ipState.dir = -ipState.dir;
+          else { ipState.key = col.key; ipState.dir = col.dir; }
+          renderIps();
+          const again = body.querySelector('th[aria-sort]:not([aria-sort="none"]) .sort');
+          if (again) again.focus();
+          announce("Sorted by " + col.label + ", " + (ipState.dir > 0 ? "ascending" : "descending"));
+        });
+        th.append(btn);
+      } else {
+        th.textContent = col.label;
+      }
+      headRow.append(th);
+    }
+
+    const col = IP_COLUMNS.find((c) => c.key === ipState.key);
+    const rows = IPS.slice().sort((a, b) => {
+      const va = col.get(a), vb = col.get(b);
+      if (va < vb) return -ipState.dir;
+      if (va > vb) return ipState.dir;
+      return b.failed - a.failed || (ipKey(a.ip) < ipKey(b.ip) ? -1 : 1);
+    });
+
+    const frag = document.createDocumentFragment();
+    for (const r of rows.slice(0, ipState.limit)) {
+      const list = alertsByIp.get(r.ip) || [];
+      const worst = list.length ? sev(worstOf(list).severity) : null;
+      const tags = list.map((a) => el("span", { class: "tag " + sev(a.severity).cls, title: a.severity + " " + typeLabel(a.type), text: sev(a.severity).short + " " + (TYPE_SHORT[a.type] || typeLabel(a.type)) }));
+      if (tags.length) tags[0].style.marginLeft = "0";
+      const mix = el("div", { class: "minibar", "aria-hidden": "true" });
+      const totalW = (r.total / maxTotal) * 120;
+      if (r.failed) { const s = el("span", { class: "mf" }); s.style.width = Math.max(2, (r.failed / r.total) * totalW) + "px"; mix.append(s); }
+      if (r.success) { const s = el("span", { class: "ms" }); s.style.width = Math.max(2, (r.success / r.total) * totalW) + "px"; mix.append(s); }
+      frag.append(el("tr", { class: r.flagged ? "flagged " + (worst ? worst.cls : "sev-low") : null }, [
+        el("td", null, [
+          r.flagged ? el("span", { class: "flag", title: "Flagged", text: "⚑" }) : null,
+          r.flagged ? el("span", { class: "sr-only", text: "Flagged: " }) : null,
+          ipButton(r.ip),
+        ]),
+        el("td", null, tags.length ? tags : [el("span", { class: "dim", text: "—" })]),
+        el("td", { class: "num", text: num(r.total) }),
+        el("td", { class: "num", text: num(r.failed) }),
+        el("td", { class: "num", text: num(r.success) }),
+        el("td", { class: "num", text: num(r.usernames) }),
+        el("td", null, [mix]),
+        el("td", { class: "mono dim", text: stamp(r.last_seen) }),
+      ]));
+    }
+    const table = el("table", null, [
+      el("caption", { class: "sr-only", text: "Source IPs. Column headers are sort buttons." }),
+      el("thead", null, [headRow]),
+      el("tbody", null, [frag]),
+    ]);
+    const foot = el("div", { class: "table-foot" });
+    if (DATA.ips_truncated) {
+      foot.append(el("span", { class: "trunc", text: "This page lists the " + num(IPS.length) + " IPs with the most failures, every flagged IP included, out of " +
+        num(DATA.ips_total) + ". Counts above cover all of them." }));
+    }
+    if (rows.length > ipState.limit) {
+      foot.append(el("span", { text: "Showing " + num(ipState.limit) + " of " + num(rows.length) }));
+      const more = el("button", { type: "button", class: "btn", text: "Show " + num(Math.min(IP_PAGE, rows.length - ipState.limit)) + " more" });
+      more.addEventListener("click", () => { ipState.limit += IP_PAGE; renderIps(); });
+      foot.append(more);
+    }
+    body.replaceChildren(el("div", { class: "table-wrap tall" }, [table]), foot);
+  }
+
+  // --- event log -----------------------------------------------------------------
+  const logState = { text: "", status: "ALL", ip: null, user: null, limit: PAGE };
+  // Lower-cased search text per event, built once so filtering 5,000 rows is a tight loop.
+  const HAY = EVENTS.map((e) => (e.time + " " + stamp(e.time) + " " + e.ip + " " + e.user + " " + e.method + " " + e.port + " " +
+    (e.status === "SUCCESS" ? "accepted success" : "failed") + (e.invalid ? " invalid" : "")).toLowerCase());
+  let logEls = null;
+
+  function buildLog() {
+    const body = $("log-body");
+    $("log-count").textContent = EVENTS.length ? num(EVENTS.length) : "";
+    if (!EVENTS.length) {
+      body.replaceChildren(empty("No events", "The log holds no login attempts to list."));
+      return;
+    }
+    const input = el("input", { type: "search", id: "log-search", autocomplete: "off", spellcheck: "false",
+      placeholder: "Filter by IP, user, method, port, time", "aria-label": "Filter events" });
+    const search = el("div", { class: "search" }, [searchIcon(), input, el("kbd", { "aria-hidden": "true", text: "/" })]);
+    const seg = el("div", { class: "seg", role: "group", "aria-label": "Status" });
+    for (const [value, label] of [["ALL", "All"], ["FAILED", "Failed"], ["SUCCESS", "Successful"]]) {
+      const b = el("button", { type: "button", "data-status": value, "aria-pressed": String(logState.status === value), text: label });
+      b.addEventListener("click", () => applyLogFilter({ status: value }));
+      seg.append(b);
+    }
+    const filters = el("div", { class: "filters", "aria-label": "Active filters" });
+    const status = el("div", { class: "log-status" });
+    const tbody = el("tbody");
+    const table = el("table", { class: "log-table" }, [
+      el("caption", { class: "sr-only", text: "Login attempts" }),
+      el("colgroup", null, ["c-time", "c-status", "c-ip", "c-user", "c-method", "c-port"].map((c) => el("col", { class: c }))),
+      el("thead", null, [el("tr", null, ["Time", "Status", "Source IP", "User", "Method", "Src port"].map((h, i) =>
+        el("th", { scope: "col", class: i === 5 ? "num" : null, text: h })))]),
+      tbody,
+    ]);
+    const wrap = el("div", { class: "table-wrap tall" }, [table]);
+    const foot = el("div", { class: "table-foot" });
+    body.replaceChildren(el("div", { class: "toolbar" }, [search, seg, filters]), status, wrap, foot);
+
+    input.addEventListener("input", debounce(() => applyLogFilter({ text: input.value }), 90));
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key !== "/" || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      const t = ev.target;
+      if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || (t && t.isContentEditable)) return;
+      ev.preventDefault();
+      input.focus();
+    });
+    logEls = { input, seg, filters, status, tbody, wrap, foot };
+    renderLog();
+  }
+
+  function logRow(e) {
+    const comp = compromiseRows.has(e);
+    return el("tr", { class: comp ? "is-compromise" : null }, [
+      el("td", { class: "mono", text: stamp(e.time) }),
+      el("td", null, [
+        el("span", { class: "st " + (e.status === "SUCCESS" ? "st-success" : "st-failed"), text: e.status === "SUCCESS" ? "ACCEPTED" : "FAILED" }),
+        comp ? el("span", { class: "tag sev-crit", text: "compromise" }) : null,
+      ]),
+      el("td", null, [ipButton(e.ip, logState.ip === e.ip ? "is-active" : null)]),
+      el("td", { class: "mono" }, [
+        el("span", { class: "user-cell", title: e.user, text: userText(e.user) }),
+        e.invalid ? el("span", { class: "tag", title: "sshd reported this account does not exist", text: "invalid" }) : null,
+      ]),
+      el("td", { class: "dim", text: e.method || "—" }),
+      el("td", { class: "num mono dim", text: e.port == null ? "—" : String(e.port) }),
+    ]);
+  }
+
+  function filterChip(label, value, clear) {
+    const chip = el("button", { type: "button", class: "fchip", "aria-label": "Remove filter " + label + " " + value }, [
+      el("span", { class: "dim", text: label }), el("span", { class: "mono", text: value }), el("span", { class: "x", "aria-hidden": "true", text: "×" }),
+    ]);
+    chip.addEventListener("click", clear);
+    return chip;
+  }
+
+  // append=true ("Show more") adds the next page of already-matched rows
+  // instead of rebuilding the table, so each click costs one page of layout.
+  function renderLog(append) {
+    if (!logEls) return;
+    const terms = logState.text.toLowerCase().split(/\s+/).filter(Boolean);
+    const reuse = Boolean(append && logEls.matched);
+    const matched = reuse ? logEls.matched : [];
+    for (let i = 0; !reuse && i < EVENTS.length; i++) {
+      const e = EVENTS[i];
+      if (logState.status !== "ALL" && e.status !== logState.status) continue;
+      if (logState.ip !== null && e.ip !== logState.ip) continue;
+      if (logState.user !== null && e.user !== logState.user) continue;
+      if (terms.length) {
+        const h = HAY[i];
+        let ok = true;
+        for (const t of terms) if (!h.includes(t)) { ok = false; break; }
+        if (!ok) continue;
+      }
+      matched.push(e);
+    }
+
+    const frag = document.createDocumentFragment();
+    const shown = Math.min(matched.length, logState.limit);
+    const from = append ? logEls.shown : 0;
+    for (let i = from; i < shown; i++) frag.append(logRow(matched[i]));
+    if (append) logEls.tbody.append(frag);
+    else logEls.tbody.replaceChildren(frag);
+    logEls.matched = matched;
+    logEls.shown = shown;
+
+    for (const b of logEls.seg.children) b.setAttribute("aria-pressed", String(b.getAttribute("data-status") === logState.status));
+
+    const chips = [];
+    if (logState.ip !== null) chips.push(filterChip("IP", logState.ip, () => applyLogFilter({ ip: null })));
+    if (logState.user !== null) chips.push(filterChip("User", userText(logState.user), () => applyLogFilter({ user: null })));
+    const anyFilter = chips.length || terms.length || logState.status !== "ALL";
+    if (anyFilter) {
+      const clearAll = el("button", { type: "button", class: "btn btn-quiet", text: "Clear all filters" });
+      clearAll.addEventListener("click", () => { logEls.input.value = ""; applyLogFilter({ ip: null, user: null, text: "", status: "ALL" }); logEls.input.focus(); });
+      chips.push(clearAll);
+    }
+    logEls.filters.replaceChildren(...chips);
+
+    const statusParts = [];
+    if (!matched.length) statusParts.push(el("span", null, [el("b", { text: "0" }), " of " + num(EVENTS.length) + " attempts match these filters"]));
+    else if (anyFilter) statusParts.push(el("span", null, ["Showing ", el("b", { text: num(shown) }), " of ", el("b", { text: num(matched.length) }), " matching attempts (" + num(EVENTS.length) + " in this page)"]));
+    else statusParts.push(el("span", null, ["Showing ", el("b", { text: num(shown) }), " of ", el("b", { text: num(EVENTS.length) }), " attempts"]));
+    const ipRow = logState.ip !== null ? IPS.find((r) => r.ip === logState.ip) : null;
+    const embedded = ipRow ? eventsPerIp.get(ipRow.ip) || 0 : 0;
+    if (ipRow && embedded < ipRow.total) {
+      statusParts.push(el("span", { class: "trunc partial" }, [
+        el("b", { text: "Partial: " }),
+        "this page holds " + num(embedded) + " of " + num(ipRow.total) + " attempts from " + ipRow.ip + ".",
+        ipRow.grep_command ? " Every line sshd logged for it:" : " The rest are only in the source log.",
+        ipRow.grep_command ? commandBlock(ipRow.grep_command, "Command printing every log line for " + ipRow.ip) : null,
+      ]));
+    } else if (DATA.events_truncated) {
+      statusParts.push(el("span", { class: "trunc", text: "This page embeds " + num(EVENTS.length) + " of " + num(DATA.events_total) +
+        " attempts: compromise logins and alert windows first, then other attempts from alerting IPs, then the most recent others. Counts and the chart cover all " + num(DATA.events_total) + "." }));
+    }
+    logEls.status.replaceChildren(...statusParts);
+
+    logEls.foot.replaceChildren();
+    if (!matched.length) {
+      logEls.foot.append(el("span", { text: "Nothing to show. Loosen a filter or clear them all." }));
+    } else if (matched.length > shown) {
+      const left = matched.length - shown;
+      const more = el("button", { type: "button", class: "btn", text: "Show " + num(Math.min(PAGE, left)) + " more" });
+      more.addEventListener("click", () => { logState.limit += PAGE; renderLog(true); });
+      logEls.foot.append(more, el("span", { text: num(left) + " not shown" }));
+    }
+  }
+
+  function applyLogFilter(patch, reveal) {
+    Object.assign(logState, patch, { limit: PAGE });
+    if (!logEls) return;
+    if ("text" in patch && logEls.input.value !== logState.text) logEls.input.value = logState.text;
+    renderLog();
+    logEls.wrap.scrollTop = 0;
+    if (reveal) {
+      const section = $("log");
+      section.scrollIntoView({ behavior: REDUCED_MOTION ? "auto" : "smooth", block: "start" });
+      $("log-title").focus({ preventScroll: true });
+      const n = logEls.tbody.childElementCount;
+      announce("Event log filtered" + (patch.ip ? " to " + patch.ip : patch.user != null ? " to user " + userText(patch.user) : "") + ". " + plural(n, "row") + " shown.");
+    }
+  }
+
+  // One delegated listener: any element carrying data-filter-ip / data-filter-user filters the log.
+  document.addEventListener("click", (ev) => {
+    const target = ev.target instanceof Element ? ev.target.closest("[data-filter-ip], [data-filter-user]") : null;
+    if (!target) return;
+    // "Show attempts from X" means all of them: a status or text filter left
+    // over from an earlier click would hide most of what the button promised.
+    const fresh = { status: "ALL", text: "" };
+    if (target.hasAttribute("data-filter-ip")) applyLogFilter({ ...fresh, ip: target.getAttribute("data-filter-ip"), user: null }, true);
+    else applyLogFilter({ ...fresh, user: target.getAttribute("data-filter-user"), ip: null }, true);
+  });
+
+  function renderFooter() {
+    $("footer").replaceChildren(
+      el("span", { text: "Generated " + (DATA.generated_at || "—") }),
+      el("span", { text: "Schema v" + (DATA.schema == null ? "?" : DATA.schema) }),
+      el("span", { text: "Self-contained: all data is embedded in this file and the page makes no network requests." }),
+    );
+  }
+
+  renderTopbar();
+  renderVerdict();
+  renderResponse();
+  renderKpis();
+  renderChart();
+  renderAlerts();
+  renderAccounts();
+  renderIps();
+  buildLog();
+  renderFooter();
+})();
+</script>
+</body>
+</html>

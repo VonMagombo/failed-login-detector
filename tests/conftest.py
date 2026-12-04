@@ -19,6 +19,7 @@ def db(tmp_path, monkeypatch):
     """A fresh, empty database in a temp dir. Never touches database/security.db."""
     monkeypatch.setattr(config, "DATABASE_PATH", str(tmp_path / "test.db"))
     monkeypatch.setattr(config, "REPORT_PATH", str(tmp_path / "report.txt"))
+    monkeypatch.setattr(config, "DASHBOARD_PATH", str(tmp_path / "dashboard.html"))
     database.reset_database()
     return tmp_path
 
